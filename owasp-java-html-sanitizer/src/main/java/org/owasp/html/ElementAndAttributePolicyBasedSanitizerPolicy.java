@@ -30,6 +30,7 @@ package org.owasp.html;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -141,6 +142,20 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * the output, because the element was dropped or emitted as a void one.
    */
   private final List<String> openElementStack = new ArrayList<>();
+  /**
+   * How many entries on {@link #openElementStack} have each input name, with
+   * no key for a name that has none.  {@link #closeTag} asks this before it
+   * looks for the entry to close: finding one pops everything the search
+   * passed, but finding none used to cost a walk of the whole stack each time.
+   */
+  private final Map<String, Integer> openInputNameCounts = new HashMap<>();
+  /**
+   * Indices into {@link #openElementStack} of the output names that are not
+   * null, innermost last.  The stack also holds an entry for every element
+   * the policy dropped, which the nesting limit does not bound, so anything
+   * that looks for an emitted element walks these instead.
+   */
+  private final IntVector emittedOutputEntries = new IntVector();
   /**
    * Indices into {@link #openElementStack} of the output names that bound
    * the scope a form start is judged in: table, caption, select, td,
@@ -298,6 +313,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     skippedLastTagAsAttributeless = false;
     reopenedTableWasRenamed = false;
     openElementStack.clear();
+    openInputNameCounts.clear();
+    emittedOutputEntries.clear();
     tableScopeOutputEntries.clear();
     formScopeOutputEntries.clear();
     skipTextBeforeOpen.clear();
@@ -319,6 +336,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     openElementStack.clear();
+    openInputNameCounts.clear();
+    emittedOutputEntries.clear();
     tableScopeOutputEntries.clear();
     formScopeOutputEntries.clear();
     skipTextBeforeOpen.clear();
@@ -398,8 +417,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   private boolean hasOpenHtmlOutputElement(String elementName) {
     @Nullable String outputContainer = outputContainerElementName;
-    for (int i = openElementStack.size() - 1;
-         i > 0 && outputContainer != null; i -= 2) {
+    for (int k = emittedOutputEntries.size();
+         --k >= 0 && outputContainer != null;) {
+      int i = emittedOutputEntries.get(k);
       if (!outputContainer.equals(openElementStack.get(i))) { continue; }
       if (!outputElementInForeignContent.get(i / 2)
           && elementName.equals(outputContainer)) {
@@ -508,6 +528,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     int depth = inputIndex / 2;
     int depthCount = openElementStack.size() / 2;
     boolean outerSkipText = skipTextBeforeOpen.get(depth);
+    forgetInputNamesFrom(inputIndex, inputIndex + 2);
     openElementStack.remove(inputIndex + 1);
     openElementStack.remove(inputIndex);
     keptCdataNameBeforeOpen.remove(depth);
@@ -518,18 +539,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     removeBitAt(inKeptCdataBeforeOpen, depth, depthCount);
     removeBitAt(inForeignContentBeforeOpen, depth, depthCount);
     removeBitAt(outputElementInForeignContent, depth, depthCount);
-    for (int k = 0; k < tableScopeOutputEntries.size(); ++k) {
-      int adjustedIndex = tableScopeOutputEntries.get(k);
-      if (adjustedIndex > inputIndex) {
-        tableScopeOutputEntries.set(k, adjustedIndex - 2);
-      }
-    }
-    for (int k = 0; k < formScopeOutputEntries.size(); ++k) {
-      int adjustedIndex = formScopeOutputEntries.get(k);
-      if (adjustedIndex > inputIndex) {
-        formScopeOutputEntries.set(k, adjustedIndex - 2);
-      }
-    }
+    shiftIndexedEntriesDown(emittedOutputEntries, inputIndex);
+    shiftIndexedEntriesDown(tableScopeOutputEntries, inputIndex);
+    shiftIndexedEntriesDown(formScopeOutputEntries, inputIndex);
     if (depth == depthCount - 1) {
       skipText = outerSkipText;
     } else {
@@ -549,6 +561,16 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   public boolean retiredFormTextContextAllowsEndTag() {
     return retiredFormInputIndex < 0 || formScopeOutputEntries.isEmpty()
         || formScopeOutputEntries.getLast() < retiredFormInputIndex;
+  }
+
+  /** Follows the removal of the stack entry at {@code inputIndex}. */
+  private static void shiftIndexedEntriesDown(
+      IntVector entries, int inputIndex) {
+    for (int k = entries.size(); --k >= 0;) {
+      int adjustedIndex = entries.get(k);
+      if (adjustedIndex <= inputIndex) { break; }
+      entries.set(k, adjustedIndex - 2);
+    }
   }
 
   /** Removes one logical depth from a parallel stack bit set. */
@@ -589,7 +611,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   public boolean retireOutputTableForForm(boolean allowInputTable) {
     int n = openElementStack.size();
     int tableInputIndex = -1;
-    for (int i = n - 1; i > 0; i -= 2) {
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int i = emittedOutputEntries.get(k);
       String adjustedElementName = openElementStack.get(i);
       if ("table".equals(adjustedElementName)) {
         if (!allowInputTable
@@ -599,8 +622,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         tableInputIndex = i - 1;
         break;
       }
-      if (adjustedElementName != null
-          && !outputElementInForeignContent.get(i / 2)
+      if (!outputElementInForeignContent.get(i / 2)
           && ("caption".equals(adjustedElementName)
               || "select".equals(adjustedElementName)
               || "td".equals(adjustedElementName)
@@ -661,6 +683,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         closeOutputElement(tagNameToClose, j);
       }
     }
+    forgetInputNamesFrom(tableInputIndex + 2, n);
     openElementStack.subList(tableInputIndex + 2, n).clear();
     openElementStack.set(tableInputIndex + 1, null);
     forgetIndexedOutputEntriesFrom(tableInputIndex + 1);
@@ -1627,19 +1650,14 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         outputForeignContent.foreignElementsPoppedByStartTag(
             adjustedElementName, attrs);
     if (foreignElementsToClose != 0) {
-      int inputIndex = openElementStack.size();
-      while (inputIndex > 0 && foreignElementsToClose != 0) {
-        inputIndex -= 2;
-        if (openElementStack.get(inputIndex + 1) != null) {
-          --foreignElementsToClose;
-        }
-      }
-      if (foreignElementsToClose == 0) {
-        retireOutputSuffixKeepingLogical(inputIndex);
+      int k = emittedOutputEntries.size() - foreignElementsToClose;
+      if (k >= 0) {
+        retireOutputSuffixKeepingLogical(emittedOutputEntries.get(k) - 1);
       }
     }
     if ("form".equals(adjustedElementName)) {
-      for (int i = openElementStack.size() - 1; i > 0; i -= 2) {
+      for (int k = emittedOutputEntries.size(); --k >= 0;) {
+        int i = emittedOutputEntries.get(k);
         if (outputElementInForeignContent.get(i / 2)) { continue; }
         String outputName = openElementStack.get(i);
         if ("p".equals(outputName)) {
@@ -1650,15 +1668,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     int child = METADATA.indexForName(adjustedElementName);
-    while (true) {
-      int parentAdjustedIndex = -1;
-      for (int i = openElementStack.size() - 1; i > 0; i -= 2) {
-        if (openElementStack.get(i) != null) {
-          parentAdjustedIndex = i;
-          break;
-        }
-      }
-      if (parentAdjustedIndex < 0) { return; }
+    while (!emittedOutputEntries.isEmpty()) {
+      int parentAdjustedIndex = emittedOutputEntries.getLast();
       String parentName = openElementStack.get(parentAdjustedIndex);
       int parent = METADATA.indexForName(parentName);
       if (METADATA.canContain(parent, child)) { return; }
@@ -1850,6 +1861,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   public void closeTag(String elementName) {
+    if (!openInputNameCounts.containsKey(elementName)) { return; }
     int n = openElementStack.size();
     for (int i = n; i > 0;) {
       i -= 2;
@@ -1892,6 +1904,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       retiredFormInputIndex = -1;
       retiredFormDefersToOutputFormatting = false;
     }
+    forgetInputNamesFrom(inputNameIndex, n);
     openElementStack.subList(inputNameIndex, n).clear();
     forgetIndexedOutputEntriesFrom(inputNameIndex);
     int depth = inputNameIndex / 2;
@@ -2070,7 +2083,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   /** Whether an emitted template remains below {@code stackIndex}. */
   private boolean hasOpenOutputTemplateBelow(int stackIndex) {
-    for (int i = 1; i < stackIndex; i += 2) {
+    for (int k = 0, n = emittedOutputEntries.size(); k < n; ++k) {
+      int i = emittedOutputEntries.get(k);
+      if (i >= stackIndex) { break; }
       if (!outputElementInForeignContent.get(i / 2)
           && "template".equals(openElementStack.get(i))) {
         return true;
@@ -2082,7 +2097,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   /** Whether an emitted table keeps the output pointer's form out of scope. */
   private boolean outputFormIsBlockedByTableScope() {
     boolean sawTable = false;
-    for (int i = openElementStack.size() - 1; i > 0; i -= 2) {
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int i = emittedOutputEntries.get(k);
       if (outputElementInForeignContent.get(i / 2)) { continue; }
       String adjustedElementName = openElementStack.get(i);
       if ("table".equals(adjustedElementName)) {
@@ -2120,9 +2136,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     outputElementInForeignContent.clear(depth);
     openElementStack.add(elementName);
     openElementStack.add(adjustedElementName);
-    if (adjustedElementName != null
-        && isTableScopeOutputName(adjustedElementName)) {
-      tableScopeOutputEntries.add(openElementStack.size() - 1);
+    openInputNameCounts.merge(elementName, 1, Integer::sum);
+    if (adjustedElementName != null) {
+      emittedOutputEntries.add(openElementStack.size() - 1);
+      if (isTableScopeOutputName(adjustedElementName)) {
+        tableScopeOutputEntries.add(openElementStack.size() - 1);
+      }
     }
   }
 
@@ -2152,8 +2171,24 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         || "th".equals(adjustedElementName);
   }
 
+  /**
+   * Uncounts the input names of the entries from {@code start} up to
+   * {@code end}, which are about to be removed from the stack.
+   */
+  private void forgetInputNamesFrom(int start, int end) {
+    for (int i = start; i < end; i += 2) {
+      openInputNameCounts.computeIfPresent(
+          openElementStack.get(i),
+          (name, count) -> count > 1 ? count - 1 : null);
+    }
+  }
+
   /** Drops the indexed output entries at or above {@code stackIndex}. */
   private void forgetIndexedOutputEntriesFrom(int stackIndex) {
+    while (!emittedOutputEntries.isEmpty()
+        && emittedOutputEntries.getLast() >= stackIndex) {
+      emittedOutputEntries.removeLast();
+    }
     while (!tableScopeOutputEntries.isEmpty()
         && tableScopeOutputEntries.getLast() >= stackIndex) {
       tableScopeOutputEntries.removeLast();

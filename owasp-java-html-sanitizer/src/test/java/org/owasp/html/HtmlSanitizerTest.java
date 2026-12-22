@@ -913,6 +913,60 @@ class HtmlSanitizerTest {
             Duration.ofSeconds(20), () -> p.sanitize(elements)));
   }
 
+  /**
+   * The policy keeps an entry for every element it dropped.  An end tag that
+   * matches none of them walked them all; the table implied for each row
+   * here is closed in the policy more than once.
+   */
+  @Test
+  void testUnmatchedEndTagsAfterManyDroppedElementsAreLinear() {
+    int n = 200_000;
+    String input = repeat("<foo>", n) + repeat("<tr></tr><ol>", n);
+    assertEquals(repeat("<ol></ol>", n), assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> Sanitizers.BLOCKS.sanitize(input)));
+  }
+
+  /** Each form start looked past them for a template or paragraph. */
+  @Test
+  void testFormsAfterManyDroppedElementsAreLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("form", "p", "template").toFactory();
+    int n = 200_000;
+    String input = repeat("<foo>", n) + repeat("<form></form>", n);
+    assertEquals(repeat("<form></form>", n), assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> p.sanitize(input)));
+  }
+
+  /** Each list item looked past them for an emitted list. */
+  @Test
+  void testListItemsAfterManyDroppedElementsAreLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("foreignObject", "ul", "li").toFactory();
+    int n = 200_000;
+    String input = "<svg><foreignObject>" + repeat("<foo>", n)
+        + repeat("<li>", n);
+    assertEquals(
+        "<foreignObject><ul>" + repeat("<li></li>", n)
+        + "</ul></foreignObject>",
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(20), () -> p.sanitize(input)));
+  }
+
+  /**
+   * An end tag in foreign content can pop a node that was never forwarded,
+   * here because the nesting limit dropped its start, and looking for it
+   * walked every forwarded element.
+   */
+  @Test
+  void testForeignEndTagsAfterManyForwardedElementsAreLinear() {
+    int n = 200_000;
+    String input = repeat("<foo>", n) + repeat("<div>", 256)
+        + repeat("<svg></svg>", n);
+    assertEquals(repeat("<div>", 256) + repeat("</div>", 256),
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(20), () -> Sanitizers.BLOCKS.sanitize(input)));
+  }
+
   private static String repeat(String s, int n) {
     StringBuilder sb = new StringBuilder(s.length() * n);
     for (int i = 0; i < n; ++i) { sb.append(s); }

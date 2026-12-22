@@ -139,6 +139,14 @@ public class TagBalancingHtmlStreamEventReceiver
   private final IntVector passthroughDepths = new IntVector();
   private final IntVector passthroughSerials = new IntVector();
   /**
+   * Indices into {@link #passthroughNames} by the serial of the node each
+   * start pushed, for those that pushed one.  Serials are unique within a
+   * document.  An end tag can pop a node that was never forwarded, and
+   * scanning every forwarded element to find that out was quadratic.
+   */
+  private final Map<Integer, Integer> passthroughIndexBySerial =
+      new HashMap<>();
+  /**
    * The indices into {@link #passthroughNames} of the forwarded SVG and
    * MathML roots, innermost last, and of those among them that the policy
    * emitted as an SVG or MathML element.  Together they say whether the
@@ -753,6 +761,7 @@ public class TagBalancingHtmlStreamEventReceiver
     passthroughIndicesByName.clear();
     passthroughDepths.clear();
     passthroughSerials.clear();
+    passthroughIndexBySerial.clear();
     passthroughForeignRoots.clear();
     emittedPassthroughForeignRoots.clear();
     outputlessTablesWithEmittedParts.clear();
@@ -4833,6 +4842,7 @@ public class TagBalancingHtmlStreamEventReceiver
     }
     passthroughDepths.add(openElements.size());
     passthroughSerials.add(serial);
+    if (serial != 0) { passthroughIndexBySerial.put(serial, index); }
     if (isForeignContentRoot(canonElementName)) {
       passthroughForeignRoots.add(index);
       if (lastOutputElementUsedForeignContentRules()
@@ -4870,10 +4880,8 @@ public class TagBalancingHtmlStreamEventReceiver
   /** The forwarded element whose start pushed the node with this identity. */
   private int indexOfPassthroughSerial(int serial) {
     if (serial == 0) { return -1; }
-    for (int i = passthroughSerials.size(); --i >= 0;) {
-      if (passthroughSerials.get(i) == serial) { return i; }
-    }
-    return -1;
+    @Nullable Integer index = passthroughIndexBySerial.get(serial);
+    return index != null ? index : -1;
   }
 
   /**
@@ -4904,7 +4912,8 @@ public class TagBalancingHtmlStreamEventReceiver
       passthroughIndicesByName.remove(canonElementName);
     }
     passthroughDepths.removeLast();
-    passthroughSerials.removeLast();
+    int serial = passthroughSerials.removeLast();
+    if (serial != 0) { passthroughIndexBySerial.remove(serial); }
     if (!passthroughForeignRoots.isEmpty()
         && passthroughForeignRoots.getLast() == last) {
       passthroughForeignRoots.removeLast();

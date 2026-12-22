@@ -2,17 +2,21 @@
 
 Most recent at top.
   * Next release
-    * Many unclosed `svg` or `math` tags that the policy drops no longer
-      make later content take time quadratic in the input.  The tag
-      balancer remembers each such root until something closes it, and
-      walked all of them for every `li` start tag: 576 KB of `<svg>` and
-      then `<li>` took over three seconds under any policy that does not
-      allow the root, including those in `Sanitizers`, in every release
-      since 20260921.1.  Under a policy that allows `svg` but not `math`, or
-      the reverse, text and other elements inside the allowed root walked
-      the dropped ones in the same way.  Only the roots the policy emitted
-      are walked now, which the nesting limit bounds.  The output is
-      unchanged.  Reported by LUECAT (@luecat).  GHSA-3473-5gxv-83qc.
+    * Elements that the policy drops no longer make later tags take time
+      quadratic in the input.  Unlike emitted elements, they are not
+      bounded by the nesting limit, and several steps walked all of the
+      ones still open.  The tag balancer walked every unclosed `svg` and
+      `math` for each `li` start tag: 576 KB of `<svg>` and then `<li>`
+      took over three seconds under any policy that does not allow the
+      root, including those in `Sanitizers`, in every release since
+      20260921.1.  Under a policy that allows `svg` but not `math`, or the
+      reverse, text and other elements inside the allowed root did the
+      same.  The policy walked every dropped element of any name for an end
+      tag that matched none of them, which older releases do too, and when
+      it looked for an emitted form, list, table, paragraph or template.
+      These steps now look only at emitted elements, or look an element up
+      by name or identity.  The output is unchanged.  The `svg` and `math`
+      case was reported by LUECAT (@luecat).  GHSA-3473-5gxv-83qc.
   * Release 20261110.1
     * The renderer writes `xmp`, `listing` and `plaintext` as `pre`, and a
       browser ends SVG and MathML content at `pre` although not at `xmp` or
