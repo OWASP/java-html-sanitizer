@@ -1,7 +1,7 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
-  * Next release
+  * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each
       `li` start tag walked all of them: 64,000 `<svg>` tags and then
