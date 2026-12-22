@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class FlagVectorTest {
 
@@ -85,5 +86,22 @@ final class FlagVectorTest {
     });
     assertFalse(flags.get(top));
     assertFalse(flags.get(top + 1));
+  }
+
+  /** A policy can be used again after one very deep document. */
+  @Test
+  void testClearingAllForgetsHowManyThereWere() {
+    FlagVector flags = new FlagVector();
+    int top = 50_000_000;
+    flags.set(3);
+    flags.set(top);
+    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+      for (int i = 0; i < 1_000_000; ++i) { flags.clear(); }
+    });
+    assertFalse(flags.get(3));
+    assertFalse(flags.get(top));
+    flags.set(1000);
+    assertTrue(flags.get(1000));
+    assertFalse(flags.get(3));
   }
 }

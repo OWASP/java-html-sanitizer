@@ -1010,7 +1010,7 @@ class HtmlSanitizerTest {
 
   /**
    * What was dropped from literal text is found from right to left where a
-   * tag cuts the text off, and a listener hears of it from left to right.
+   * tag cuts the text off, and a listener hears of all of it in order.
    */
   @Test
   void testManyTagStartsDroppedFromLiteralTextAreLinear() {
@@ -1027,11 +1027,19 @@ class HtmlSanitizerTest {
           int[] count, String tagName, String... attributeNames) {
         // Not under test.
       }
+      @Override
+      public void discardedText(
+          int[] count, String elementName, String text) {
+        // The one tag comes last, after every '<' before it.
+        assertEquals(count[0] < 2 * MANY ? "<" : "<i>", text);
+        ++count[0];
+      }
     };
     String html = "<style>" + repeat("<b", 2 * MANY) + "<i></style>";
     String actual = assertTimeoutPreemptively(
         Duration.ofSeconds(20), () -> p.sanitize(html, listener, nDropped));
     assertEquals("<style>" + repeat("b", 2 * MANY) + "</style>", actual);
+    assertEquals(2 * MANY + 1, nDropped[0]);
   }
 
   /**

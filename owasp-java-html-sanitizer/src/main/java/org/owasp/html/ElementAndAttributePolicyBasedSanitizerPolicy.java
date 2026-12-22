@@ -143,9 +143,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   private final List<String> openElementStack = new ArrayList<>();
   /**
    * How many entries on {@link #openElementStack} have each input name, as
-   * an array of one count.  {@link #closeTag} asks this before it walks the
-   * stack for the entry to close.  A walk that finds one also pops everything
-   * it passed, so only one that finds none could repeat.
+   * an array of one count, with no key for a name that has none.
+   * {@link #closeTag} asks this before it walks the stack for the entry to
+   * close.  A walk that finds one also pops everything it passed, so only one
+   * that finds none could repeat.
    */
   private Map<String, int[]> openInputNameCounts = new HashMap<>();
   /**
@@ -1223,8 +1224,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     result.delete(regionStart, w);
-    // Put what was recorded from right to left in the order it lay, which
-    // reportDroppedRanges would take quadratic time to do.
+    // These were recorded from right to left.  Put them in the order they
+    // lay, which keeps all the ranges in order: they are after every range
+    // recorded before, and the next one recorded is after them.
     for (int a = firstRange, z = nDroppedRanges - 2; a < z; a += 2, z -= 2) {
       int start = droppedRanges[a], end = droppedRanges[a + 1];
       droppedRanges[a] = droppedRanges[z];
@@ -1380,20 +1382,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   private void reportDroppedRanges(String elementName, String text) {
     int n = nDroppedRanges;
     nDroppedRanges = 0;
-    // A '<' that a removal left able to open a tag is found after the text
-    // that follows it has been looked at, so the ranges can be a little out of
-    // order.  Insertion sort, since they almost always are in it.
-    for (int k = 2; k < n; k += 2) {
-      int start = droppedRanges[k], end = droppedRanges[k + 1];
-      int j = k;
-      while (j > 0 && droppedRanges[j - 2] > start) {
-        droppedRanges[j] = droppedRanges[j - 2];
-        droppedRanges[j + 1] = droppedRanges[j - 1];
-        j -= 2;
-      }
-      droppedRanges[j] = start;
-      droppedRanges[j + 1] = end;
-    }
     for (int k = 0; k < n; k += 2) {
       droppedTextListener.droppedText(
           elementName,
@@ -1883,8 +1871,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   public void closeTag(String elementName) {
-    int[] nOpen = openInputNameCounts.get(elementName);
-    if (nOpen == null || nOpen[0] == 0) { return; }
+    if (!openInputNameCounts.containsKey(elementName)) { return; }
     int n = openElementStack.size();
     for (int i = n; i > 0;) {
       i -= 2;
@@ -2200,7 +2187,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private void forgetInputNamesFrom(int start, int end) {
     for (int i = start; i < end; i += 2) {
-      --openInputNameCounts.get(openElementStack.get(i))[0];
+      String name = openElementStack.get(i);
+      if (--openInputNameCounts.get(name)[0] == 0) {
+        openInputNameCounts.remove(name);
+      }
     }
   }
 
