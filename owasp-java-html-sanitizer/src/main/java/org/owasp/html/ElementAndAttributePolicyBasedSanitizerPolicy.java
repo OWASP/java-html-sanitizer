@@ -145,15 +145,16 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   /**
    * How many entries on {@link #openElementStack} have each input name, with
    * no key for a name that has none.  {@link #closeTag} asks this before it
-   * looks for the entry to close: finding one pops everything the search
-   * passed, but finding none used to cost a walk of the whole stack each time.
+   * walks the stack for the entry to close.  A walk that finds one also pops
+   * everything it passed, so only one that finds none could repeat.
    */
   private final Map<String, Integer> openInputNameCounts = new HashMap<>();
   /**
    * Indices into {@link #openElementStack} of the output names that are not
-   * null, innermost last.  The stack also holds an entry for every element
-   * the policy dropped, which the nesting limit does not bound, so anything
-   * that looks for an emitted element walks these instead.
+   * null, innermost last: the elements that are open in the output now,
+   * which the nesting limit bounds.  The stack also holds an entry for every
+   * element that was dropped or whose output was closed early, which it does
+   * not bound, so a search for an open output element walks these instead.
    */
   private final IntVector emittedOutputEntries = new IntVector();
   /**
@@ -563,7 +564,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         || formScopeOutputEntries.getLast() < retiredFormInputIndex;
   }
 
-  /** Follows the removal of the stack entry at {@code inputIndex}. */
+  /**
+   * Adjusts an index of output names for the removal of the entry whose input
+   * name was at {@code inputIndex}.  That entry had no output name, so it is
+   * not in {@code entries}, which are in ascending order.
+   */
   private static void shiftIndexedEntriesDown(
       IntVector entries, int inputIndex) {
     for (int k = entries.size(); --k >= 0;) {

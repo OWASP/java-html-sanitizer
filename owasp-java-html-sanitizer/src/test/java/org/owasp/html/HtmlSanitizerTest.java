@@ -854,117 +854,195 @@ class HtmlSanitizerTest {
   }
 
   /**
-   * GHSA-3473-5gxv-83qc.  An svg or math root the policy drops does not count
-   * toward the nesting limit either, so a run of unclosed ones grows without
-   * bound, and each list item start asked every one of them whether the item
-   * had just broken out of it: 576 KB took over three seconds.
+   * GHSA-3473-5gxv-83qc.  A run of unclosed svg or math tags that the policy
+   * drops is not bounded by the nesting limit, so no later li start tag may
+   * walk them.
    */
   @Test
   void testListItemsAfterManyDroppedForeignRootsAreLinear() {
-    int n = 200_000;
     for (String root : new String[] { "<svg>", "<math>" }) {
-      String input = repeat(root, n) + repeat("<li>", n);
-      String out = assertTimeoutPreemptively(
-          Duration.ofSeconds(20), () -> Sanitizers.BLOCKS.sanitize(input));
-      assertEquals("<ul>" + repeat("<li></li>", n) + "</ul>", out);
-      assertEquals("", assertTimeoutPreemptively(
-          Duration.ofSeconds(20), () -> Sanitizers.LINKS.sanitize(input)));
+      String input = repeat(root, MANY) + repeat("<li>", MANY);
+      assertLinear(
+          "<ul>" + repeat("<li></li>", MANY) + "</ul>",
+          Sanitizers.BLOCKS, input);
+      assertLinear("", Sanitizers.LINKS, input);
     }
   }
 
-  /**
-   * As above where the policy emits one root and drops those inside it, so
-   * that some root was emitted but walking the rest is still quadratic.
-   */
+  /** The same where the policy emits one root and drops the rest. */
   @Test
   void testListItemsAfterDroppedRootsInAnEmittedRootAreLinear() {
     PolicyFactory p = new HtmlPolicyBuilder()
         .allowElements("svg", "ul", "li").toFactory();
-    int n = 200_000;
-    String input = "<svg>" + repeat("<math>", n) + repeat("<li>", n);
-    String out = assertTimeoutPreemptively(
-        Duration.ofSeconds(20), () -> p.sanitize(input));
-    assertEquals(p.sanitize("<svg><math><li>").replace(
-        "<li></li>", repeat("<li></li>", n)), out);
-    assertTrue(out.contains("<li></li><li></li>"), "no list items");
+    assertLinear(
+        "<svg><ul>" + repeat("<li></li>", MANY) + "</ul></svg>",
+        p, "<svg>" + repeat("<math>", MANY) + repeat("<li>", MANY));
   }
 
   /**
-   * Text and elements inside an emitted root look for the innermost emitted
-   * root they are in, which walked the dropped ones inside it.  No list item
-   * is needed for that.
+   * Text and elements inside an emitted root look for the root they are in.
+   * They may not walk the dropped roots inside it to find it.
    */
   @Test
   void testContentAfterDroppedRootsInAnEmittedRootIsLinear() {
     PolicyFactory p = new HtmlPolicyBuilder()
         .allowElements("svg", "foreignObject", "p", "br").toFactory();
-    int n = 200_000;
     // The unmatched end tags keep the text nodes apart.
-    String text = "<svg>" + repeat("<math>", n) + repeat("x</i>", n);
-    assertEquals("<svg>" + repeat("x", n) + "</svg>",
-        assertTimeoutPreemptively(
-            Duration.ofSeconds(20), () -> p.sanitize(text)));
-    String elements = "<svg><foreignObject>" + repeat("<math>", n)
-        + repeat("x<br>", n);
-    assertEquals(
-        "<svg><foreignObject>" + repeat("x<br />", n)
+    assertLinear(
+        "<svg>" + repeat("x", MANY) + "</svg>",
+        p, "<svg>" + repeat("<math>", MANY) + repeat("x</i>", MANY));
+    assertLinear(
+        "<svg><foreignObject>" + repeat("x<br />", MANY)
         + "</foreignObject></svg>",
-        assertTimeoutPreemptively(
-            Duration.ofSeconds(20), () -> p.sanitize(elements)));
+        p, "<svg><foreignObject>" + repeat("<math>", MANY)
+        + repeat("x<br>", MANY));
   }
 
   /**
-   * The policy keeps an entry for every element it dropped.  An end tag that
-   * matches none of them walked them all; the table implied for each row
-   * here is closed in the policy more than once.
+   * The policy closes an emitted svg early when it writes an HTML element a
+   * browser would end the svg at, so any number of them can have been emitted
+   * without nesting in the output.  The text at the end may not walk them.
+   */
+  @Test
+  void testContentAfterManyRootsClosedEarlyIsLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("svg")
+        .allowElements((name, attrs) -> "b", "foo")
+        .toFactory();
+    assertLinear(
+        repeat("<svg></svg><b></b>", MANY)
+        + "<svg>" + repeat("x", MANY) + "</svg>",
+        p, repeat("<svg><foo></foo><br>", MANY)
+        + "<svg><br>" + repeat("x</q>", MANY));
+  }
+
+  /**
+   * As many emitted roots as the input parser tracks, all still open.  Asking
+   * of each whether it is open by a walk of its own took eight seconds here.
+   */
+  @Test
+  void testListItemsInsideManyOpenRootsAreLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("svg", "ul", "li").toFactory();
+    int depth = 120;
+    assertLinear(
+        repeat("<svg>", depth) + "<ul>" + repeat("<li></li>", MANY) + "</ul>"
+        + repeat("</svg>", depth),
+        p, repeat("<svg><foreignObject>", depth) + repeat("<li>", MANY));
+  }
+
+  /**
+   * The policy keeps an entry for every element it dropped, and an end tag
+   * that matches none of them may not walk them all.  The table implied for
+   * each row here gets a second end tag, which matches nothing.
    */
   @Test
   void testUnmatchedEndTagsAfterManyDroppedElementsAreLinear() {
-    int n = 200_000;
-    String input = repeat("<foo>", n) + repeat("<tr></tr><ol>", n);
-    assertEquals(repeat("<ol></ol>", n), assertTimeoutPreemptively(
-        Duration.ofSeconds(20), () -> Sanitizers.BLOCKS.sanitize(input)));
+    String input = repeat("<foo>", MANY) + repeat("<tr></tr><ol>", MANY);
+    String expected = repeat("<ol></ol>", MANY);
+    assertLinear(expected, Sanitizers.BLOCKS, input);
+
+    // And with a change listener, which hears of each dropped element.
+    int[] nDiscarded = new int[1];
+    HtmlChangeListener<Object> listener = new HtmlChangeListener<Object>() {
+      public void discardedTag(@Nullable Object context, String elementName) {
+        if ("foo".equals(elementName)) { ++nDiscarded[0]; }
+      }
+      public void discardedAttributes(
+          @Nullable Object context, String tagName, String... attributeNames) {
+        // Not under test.
+      }
+    };
+    assertEquals(expected, assertTimeoutPreemptively(
+        Duration.ofSeconds(20),
+        () -> Sanitizers.BLOCKS.sanitize(input, listener, null)));
+    assertEquals(MANY, nDiscarded[0]);
   }
 
-  /** Each form start looked past them for a template or paragraph. */
+  /** A form start tag may not walk dropped elements to find a template. */
   @Test
   void testFormsAfterManyDroppedElementsAreLinear() {
     PolicyFactory p = new HtmlPolicyBuilder()
         .allowElements("form", "p", "template").toFactory();
-    int n = 200_000;
-    String input = repeat("<foo>", n) + repeat("<form></form>", n);
-    assertEquals(repeat("<form></form>", n), assertTimeoutPreemptively(
-        Duration.ofSeconds(20), () -> p.sanitize(input)));
+    assertLinear(
+        repeat("<form></form>", MANY),
+        p, repeat("<foo>", MANY) + repeat("<form></form>", MANY));
   }
 
-  /** Each list item looked past them for an emitted list. */
+  /** A list item may not walk dropped elements to find an emitted list. */
   @Test
   void testListItemsAfterManyDroppedElementsAreLinear() {
     PolicyFactory p = new HtmlPolicyBuilder()
         .allowElements("foreignObject", "ul", "li").toFactory();
-    int n = 200_000;
-    String input = "<svg><foreignObject>" + repeat("<foo>", n)
-        + repeat("<li>", n);
-    assertEquals(
-        "<foreignObject><ul>" + repeat("<li></li>", n)
+    assertLinear(
+        "<foreignObject><ul>" + repeat("<li></li>", MANY)
         + "</ul></foreignObject>",
-        assertTimeoutPreemptively(
-            Duration.ofSeconds(20), () -> p.sanitize(input)));
+        p, "<svg><foreignObject>" + repeat("<foo>", MANY)
+        + repeat("<li>", MANY));
   }
 
   /**
-   * An end tag in foreign content can pop a node that was never forwarded,
-   * here because the nesting limit dropped its start, and looking for it
-   * walked every forwarded element.
+   * An end tag in foreign content can close a node that was never forwarded,
+   * here because the nesting limit dropped its start.  Finding that out may
+   * not walk every forwarded element.
    */
   @Test
   void testForeignEndTagsAfterManyForwardedElementsAreLinear() {
-    int n = 200_000;
-    String input = repeat("<foo>", n) + repeat("<div>", 256)
-        + repeat("<svg></svg>", n);
-    assertEquals(repeat("<div>", 256) + repeat("</div>", 256),
-        assertTimeoutPreemptively(
-            Duration.ofSeconds(20), () -> Sanitizers.BLOCKS.sanitize(input)));
+    assertLinear(
+        repeat("<div>", 256) + repeat("</div>", 256),
+        Sanitizers.BLOCKS,
+        repeat("<foo>", MANY) + repeat("<div>", 256)
+        + repeat("<svg></svg>", MANY));
+  }
+
+  /**
+   * An HTML element the policy writes closes the foreign elements a browser
+   * would, counting only those in the output: the dropped elements between
+   * them are not among those to close.
+   */
+  @Test
+  void testBreakoutClosesEmittedForeignElementsPastDroppedOnes() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("svg", "g", "form", "ul", "li")
+        .allowElements((name, attrs) -> "b", "foo")
+        .toFactory();
+    assertEquals(
+        "<svg><g></g></svg><b>x</b>y<form>z</form>",
+        p.sanitize("<svg><zz><g><zz><foo>x</foo>y<form>z"));
+    assertEquals(
+        "<svg><g>w</g></svg><b>x</b>y<ul><li>z</li></ul>",
+        p.sanitize("<svg><zz><g><zz>w<foo>x</foo></g>y<li>z"));
+  }
+
+  /**
+   * A form whose implied table is closed around it leaves the policy's stack
+   * from below the elements opened since, and what the policy knows about
+   * those has to follow.
+   */
+  @Test
+  void testElementsOpenedInsideARetiredFormStayTracked() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("form", "p", "ul", "li", "table", "tbody", "tr", "th")
+        .disallowTextIn("form")
+        .toFactory();
+    assertEquals(
+        "<table><tbody><tr><th><ul><li></li></ul></th></tr>"
+        + "<tr><form></form></tr></tbody></table>"
+        + "<p>ab</p><ul><li>c</li></ul>",
+        p.sanitize("<th><li><tr><form><p>a<form></form>b<li>c"));
+  }
+
+  /**
+   * Enough repeats that a quadratic walk of them takes far longer than
+   * {@link #assertLinear} allows even on a fast machine, where a linear pass
+   * takes under a second.
+   */
+  private static final int MANY = 300_000;
+
+  private static void assertLinear(
+      String expected, PolicyFactory policy, String input) {
+    assertEquals(expected, assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> policy.sanitize(input)));
   }
 
   private static String repeat(String s, int n) {

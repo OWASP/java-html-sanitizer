@@ -410,16 +410,21 @@ public final class HtmlSanitizer {
     }
 
     /**
-     * Whether the node with this identity is still on the tracked stack.
-     * False once a breakout or an end tag has popped it, and when the
-     * context is unknown.
+     * The number of nodes on the tracked stack, at most {@link #MAX_DEPTH}.
+     * A node leaves it once a breakout or an end tag pops it, and all do
+     * when the context becomes unknown.
      */
-    boolean isNodeOpen(int serial) {
-      if (unknown || serial == 0) { return false; }
-      for (int i = openElements.size(); --i >= 0;) {
-        if (openElements.get(i).serial == serial) { return true; }
-      }
-      return false;
+    int openNodeCount() {
+      return unknown ? 0 : openElements.size();
+    }
+
+    /**
+     * The identity of the node at {@code index} on the tracked stack, never
+     * zero.  Nodes further up the stack were pushed later and have greater
+     * ones.
+     */
+    int openNodeSerial(int index) {
+      return openElements.get(index).serial;
     }
 
     /**
