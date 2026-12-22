@@ -1010,7 +1010,7 @@ class HtmlSanitizerTest {
 
   /**
    * What was dropped from literal text is found from right to left where a
-   * tag cuts the text off, and a listener hears of all of it in order.
+   * tag cuts the text off.  A listener hears of all of it, the tag last.
    */
   @Test
   void testManyTagStartsDroppedFromLiteralTextAreLinear() {
@@ -1020,17 +1020,17 @@ class HtmlSanitizerTest {
     HtmlChangeListener<int[]> listener = new HtmlChangeListener<int[]>() {
       @Override
       public void discardedTag(int[] count, String elementName) {
-        ++count[0];
+        throw new AssertionError(elementName);
       }
       @Override
       public void discardedAttributes(
           int[] count, String tagName, String... attributeNames) {
-        // Not under test.
+        throw new AssertionError(tagName);
       }
       @Override
       public void discardedText(
           int[] count, String elementName, String text) {
-        // The one tag comes last, after every '<' before it.
+        assertEquals("style", elementName);
         assertEquals(count[0] < 2 * MANY ? "<" : "<i>", text);
         ++count[0];
       }
@@ -1040,6 +1040,38 @@ class HtmlSanitizerTest {
         Duration.ofSeconds(20), () -> p.sanitize(html, listener, nDropped));
     assertEquals("<style>" + repeat("b", 2 * MANY) + "</style>", actual);
     assertEquals(2 * MANY + 1, nDropped[0]);
+  }
+
+  /** A dropped pair of tags is reported once, with all that was in it. */
+  @Test
+  void testTextDroppedFromLiteralTextIsReportedInOrder() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("style").allowTextIn("style").toFactory();
+    List<String> dropped = new ArrayList<>();
+    String actual = p.sanitize(
+        "<style>a<b<x>c<b<b</x>d<b<i></style>",
+        new HtmlChangeListener<List<String>>() {
+          @Override
+          public void discardedTag(List<String> out, String elementName) {
+            out.add("tag " + elementName);
+          }
+          @Override
+          public void discardedAttributes(
+              List<String> out, String tagName, String... attributeNames) {
+            out.add("attributes of " + tagName);
+          }
+          @Override
+          public void discardedText(
+              List<String> out, String elementName, String text) {
+            out.add(elementName + ": " + text);
+          }
+        },
+        dropped);
+    assertEquals("<style>abdb</style>", actual);
+    assertEquals(
+        Arrays.asList(
+            "style: <", "style: <x>c<b<b</x>", "style: <", "style: <i>"),
+        dropped);
   }
 
   /**

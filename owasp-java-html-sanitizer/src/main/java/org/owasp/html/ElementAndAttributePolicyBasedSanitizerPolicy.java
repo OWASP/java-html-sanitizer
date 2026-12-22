@@ -1226,7 +1226,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     result.delete(regionStart, w);
     // These were recorded from right to left.  Put them in the order they
     // lay, which keeps all the ranges in order: they are after every range
-    // recorded before, and the next one recorded is after them.
+    // recorded before, and the next one recorded is after them or covers them.
     for (int a = firstRange, z = nDroppedRanges - 2; a < z; a += 2, z -= 2) {
       int start = droppedRanges[a], end = droppedRanges[a + 1];
       droppedRanges[a] = droppedRanges[z];
