@@ -29,7 +29,6 @@ package org.owasp.html;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -177,19 +176,19 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * element on {@link #openElementStack} was pushed, so that popping back to
    * {@code k} elements restores it.
    */
-  private final BitSet skipTextBeforeOpen = new BitSet();
+  private final FlagVector skipTextBeforeOpen = new FlagVector();
   /** The same for {@link #inKeptLiteralElement}. */
-  private final BitSet inKeptLiteralBeforeOpen = new BitSet();
+  private final FlagVector inKeptLiteralBeforeOpen = new FlagVector();
   /** The value of {@link #suppressOutputAndContent} before each open. */
-  private final BitSet suppressOutputAndContentBeforeOpen = new BitSet();
+  private final FlagVector suppressOutputAndContentBeforeOpen = new FlagVector();
   /** True inside a subtree the balancer cannot serialize safely. */
   private transient boolean suppressOutputAndContent;
   /** The same for {@link #inKeptCdataElement}. */
-  private final BitSet inKeptCdataBeforeOpen = new BitSet();
+  private final FlagVector inKeptCdataBeforeOpen = new FlagVector();
   /** The same for {@link #inForeignContent}. */
-  private final BitSet inForeignContentBeforeOpen = new BitSet();
+  private final FlagVector inForeignContentBeforeOpen = new FlagVector();
   /** Whether each emitted, stacked output element is in SVG or MathML. */
-  private final BitSet outputElementInForeignContent = new BitSet();
+  private final FlagVector outputElementInForeignContent = new FlagVector();
   /**
    * HTML elements whose content a browser reads as text up to the first end
    * tag of the same name, in any case: the raw-text and RCDATA elements,
@@ -579,7 +578,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   /** Removes one logical depth from a parallel stack bit set. */
-  private static void removeBitAt(BitSet bits, int index, int size) {
+  private static void removeBitAt(FlagVector bits, int index, int size) {
     for (int i = index; i + 1 < size; ++i) {
       bits.set(i, bits.get(i + 1));
     }
@@ -1673,12 +1672,18 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     int child = METADATA.indexForName(adjustedElementName);
-    while (!emittedOutputEntries.isEmpty()) {
-      int parentAdjustedIndex = emittedOutputEntries.getLast();
-      String parentName = openElementStack.get(parentAdjustedIndex);
-      int parent = METADATA.indexForName(parentName);
-      if (METADATA.canContain(parent, child)) { return; }
-      retireOutputSuffixKeepingLogical(parentAdjustedIndex - 1);
+    // Close every output element up to the innermost that can contain the
+    // child, in one step: each step rebuilds all the entries above it.
+    int outermostToClose = -1;
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int parentAdjustedIndex = emittedOutputEntries.get(k);
+      int parent = METADATA.indexForName(
+          openElementStack.get(parentAdjustedIndex));
+      if (METADATA.canContain(parent, child)) { break; }
+      outermostToClose = parentAdjustedIndex;
+    }
+    if (outermostToClose >= 0) {
+      retireOutputSuffixKeepingLogical(outermostToClose - 1);
     }
   }
 

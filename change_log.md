@@ -9,15 +9,21 @@ Most recent at top.
       any policy that does not allow the root, including those in
       `Sanitizers`, in every release since 20260921.1.  Reported by LUECAT
       (@luecat).  GHSA-3473-5gxv-83qc.
-    * Other steps that walked such elements are fixed with it.  Under a
-      policy that allows `svg` but not `math`, or the reverse, text and
-      other elements inside the allowed root took quadratic time in the
-      same way, as did text after many roots that were closed early in the
-      output.  An end tag that matched no open element walked every
-      dropped element of any name, under any policy; 20240325.1 and
-      20260313.1 do this too.  Looking for an open form, list, table,
-      paragraph or template, and for the element an end tag in SVG or
-      MathML closes, did the same.  Sanitized output is unchanged.
+    * Other steps whose cost grew with elements the policy dropped, or
+      closed early in the output, are fixed with it.  Under a policy that
+      allows `svg` but not `math`, or the reverse, text and other elements
+      inside the allowed root took quadratic time in the same way.  So did
+      an end tag for an element that is not open in the policy, such as the
+      second one sent for some implied tables, under any policy; 20240325.1
+      and 20260313.1 do this too.  So did looking for an open form, list,
+      table, paragraph or template, and for the element that an end tag in
+      SVG or MathML closes.
+    * An `input` tag with many attributes inside an SVG or MathML
+      integration point in a table no longer takes time quadratic in the
+      tag.  The check for `type=hidden` read the attributes, a linked list,
+      by index: 40,000 attributes, 348 KB, took seven seconds under any
+      policy, in every release since 20260921.1.
+    * None of these changes alters sanitized output.
   * Release 20261110.1
     * The renderer writes `xmp`, `listing` and `plaintext` as `pre`, and a
       browser ends SVG and MathML content at `pre` although not at `xmp` or

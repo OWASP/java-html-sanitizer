@@ -917,11 +917,11 @@ class HtmlSanitizerTest {
   }
 
   /**
-   * As many emitted roots as the input parser tracks, all still open.  Asking
-   * of each whether it is open by a walk of its own took eight seconds here.
+   * As many emitted roots as the input parser tracks, all still open, which
+   * is the most work a list item can make of looking for one that is not.
    */
   @Test
-  void testListItemsInsideManyOpenRootsAreLinear() {
+  void testListItemsInsideManyOpenRoots() {
     PolicyFactory p = new HtmlPolicyBuilder()
         .allowElements("svg", "ul", "li").toFactory();
     int depth = 120;
@@ -993,6 +993,35 @@ class HtmlSanitizerTest {
         Sanitizers.BLOCKS,
         repeat("<foo>", MANY) + repeat("<div>", 256)
         + repeat("<svg></svg>", MANY));
+  }
+
+  /**
+   * Whether an input in a table is hidden decides how a browser places it.
+   * The attributes are a linked list, so the check may not read by index.
+   */
+  @Test
+  void testManyAttributesOnInputInATableAreLinear() {
+    StringBuilder html = new StringBuilder("<table><svg><foreignObject><input");
+    for (int i = 0; i < MANY; ++i) {
+      html.append(" a").append(i).append("=x");
+    }
+    assertLinear("", Sanitizers.LINKS, html.append('>').toString());
+  }
+
+  /**
+   * An element that none of the open ones can contain closes them all, inner
+   * first, and what was dropped inside them stays open to later end tags.
+   */
+  @Test
+  void testElementClosesEveryOutputElementThatCannotContainIt() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("div", "b", "td").toFactory();
+    assertEquals(
+        "<div>a<div>bc</div></div><td>d</td>efgh", p.sanitize(
+            "<div>a<div>b<zz>c<svg><td>d</td>e</svg>f</zz>g</div>h"));
+    assertEquals(
+        "<div>a<b>bc</b></div><td>d</td>",
+        p.sanitize("<div>a<b>b<zz>c<svg><td>d"));
   }
 
   /**

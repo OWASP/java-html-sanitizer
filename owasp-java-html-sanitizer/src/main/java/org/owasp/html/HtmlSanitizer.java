@@ -420,8 +420,7 @@ public final class HtmlSanitizer {
 
     /**
      * The identity of the node at {@code index} on the tracked stack, never
-     * zero.  Nodes further up the stack were pushed later and have greater
-     * ones.
+     * zero.  Nodes further up the stack were pushed later.
      */
     int openNodeSerial(int index) {
       return openElements.get(index).serial;
@@ -1096,10 +1095,13 @@ public final class HtmlSanitizer {
     }
 
     private static boolean hasHiddenInputType(List<String> attrs) {
-      for (int i = 0; i + 1 < attrs.size(); i += 2) {
-        if ("type".equals(attrs.get(i))) {
+      for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
+        String name = it.next();
+        if (!it.hasNext()) { break; }
+        String value = it.next();
+        if ("type".equals(name)) {
           // The tokenizer drops all but the first of duplicate attributes.
-          return asciiEqualsIgnoreCase("hidden", attrs.get(i + 1));
+          return asciiEqualsIgnoreCase("hidden", value);
         }
       }
       return false;

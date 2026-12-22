@@ -152,8 +152,8 @@ public class TagBalancingHtmlStreamEventReceiver
    */
   private final IntVector passthroughForeignRoots = new IntVector();
   /**
-   * The indices in {@link #passthroughForeignRoots} of the roots that the
-   * policy emitted as an SVG or MathML element.  The innermost root says
+   * Those entries of {@link #passthroughForeignRoots} that the policy
+   * emitted as an SVG or MathML element.  The innermost root says
    * whether the output entered the input's current foreign region: a root
    * the policy dropped, or renamed to an HTML element, leaves the elements
    * inside it as ordinary HTML in the output.
@@ -163,9 +163,12 @@ public class TagBalancingHtmlStreamEventReceiver
    * must not walk them; it walks the input parser's open nodes instead, which
    * {@link HtmlSanitizer.ForeignContentContext} bounds.
    */
-  private final BitSet emittedForeignRoots = new BitSet();
-  /** The number of bits set in {@link #emittedForeignRoots}. */
-  private int emittedForeignRootCount;
+  private final IntVector emittedForeignRoots = new IntVector();
+  /**
+   * Whether the element at each index into {@link #passthroughNames} is one
+   * of {@link #emittedForeignRoots}.
+   */
+  private final FlagVector isEmittedForeignRoot = new FlagVector();
   /**
    * The element each entry in {@link #openElements} became after policy
    * application, or {@link #NO_OUTPUT_ELEMENT} when the policy dropped it or
@@ -771,7 +774,7 @@ public class TagBalancingHtmlStreamEventReceiver
     passthroughIndexBySerial.clear();
     passthroughForeignRoots.clear();
     emittedForeignRoots.clear();
-    emittedForeignRootCount = 0;
+    isEmittedForeignRoot.clear();
     outputlessTablesWithEmittedParts.clear();
     outputlessImpliedListAfterEmittedItem = -1;
     outputSelectHasText = false;
@@ -2121,8 +2124,8 @@ public class TagBalancingHtmlStreamEventReceiver
     // of, so after one the boundary is the next root out, if any.  When the
     // input parser has none open, but the output parser still does because
     // the policy dropped the breakout, the innermost emitted root stands.
-    int innermostRoot = emittedForeignRoots.length() - 1;
-    if (innermostRoot < 0) { return -1; }
+    if (emittedForeignRoots.isEmpty()) { return -1; }
+    int innermostRoot = emittedForeignRoots.getLast();
     int openRoot = -1;
     for (int i = foreignContent.openNodeCount(); --i >= 0 && openRoot < 0;) {
       openRoot = emittedForeignRootForOpenNode(i);
@@ -3762,21 +3765,21 @@ public class TagBalancingHtmlStreamEventReceiver
 
   /** Whether this start just broke out of a forwarded output foreign root. */
   private boolean listItemStartPoppedForwardedForeignRoot() {
-    if (emittedForeignRootCount == 0) { return false; }
-    int nOpen = 0;
-    for (int i = foreignContent.openNodeCount(); --i >= 0;) {
-      if (emittedForeignRootForOpenNode(i) >= 0) { ++nOpen; }
+    int nNotFound = emittedForeignRoots.size();
+    for (int i = foreignContent.openNodeCount();
+         --i >= 0 && nNotFound != 0;) {
+      if (emittedForeignRootForOpenNode(i) >= 0) { --nNotFound; }
     }
-    return nOpen < emittedForeignRootCount;
+    return nNotFound != 0;
   }
 
   /**
-   * The index in {@link #emittedForeignRoots} of the root that pushed the
-   * input parser's open node {@code i}, or -1 if no such root did.
+   * The one of {@link #emittedForeignRoots} that pushed the input parser's
+   * open node {@code i}, or -1 if none did.
    */
   private int emittedForeignRootForOpenNode(int i) {
     int index = indexOfPassthroughSerial(foreignContent.openNodeSerial(i));
-    return index >= 0 && emittedForeignRoots.get(index) ? index : -1;
+    return index >= 0 && isEmittedForeignRoot.get(index) ? index : -1;
   }
 
   /** Whether a browser would foster-parent this token out of an open table. */
@@ -4858,8 +4861,8 @@ public class TagBalancingHtmlStreamEventReceiver
       passthroughForeignRoots.add(index);
       if (lastOutputElementUsedForeignContentRules()
           || lastOutputElementIsForeignRoot()) {
-        emittedForeignRoots.set(index);
-        ++emittedForeignRootCount;
+        emittedForeignRoots.add(index);
+        isEmittedForeignRoot.set(index);
       }
     }
   }
@@ -4879,7 +4882,7 @@ public class TagBalancingHtmlStreamEventReceiver
    */
   private boolean forwardedForeignRootEnteredOutput() {
     return !passthroughForeignRoots.isEmpty()
-        && emittedForeignRoots.get(passthroughForeignRoots.getLast());
+        && isEmittedForeignRoot.get(passthroughForeignRoots.getLast());
   }
 
   /** The innermost forwarded element with this canonical name, or -1. */
@@ -4929,9 +4932,9 @@ public class TagBalancingHtmlStreamEventReceiver
         && passthroughForeignRoots.getLast() == last) {
       passthroughForeignRoots.removeLast();
     }
-    if (emittedForeignRoots.get(last)) {
-      emittedForeignRoots.clear(last);
-      --emittedForeignRootCount;
+    if (isEmittedForeignRoot.get(last)) {
+      isEmittedForeignRoot.clear(last);
+      emittedForeignRoots.removeLast();
     }
     if (emitCloseTag) {
       underlying.closeTag(canonElementName);
