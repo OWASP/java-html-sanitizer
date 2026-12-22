@@ -2,6 +2,7 @@
 
 package org.owasp.html;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.BitSet;
 import java.util.Random;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 final class FlagVectorTest {
@@ -50,6 +52,18 @@ final class FlagVectorTest {
       for (int j = 0; j < 2 * limit; j += 1 + rnd.nextInt(7)) {
         assertEquals(expected.get(j), flags.get(j), "step " + step);
       }
+    }
+  }
+
+  /**
+   * The policy's stacks grow with the input, so none may be a BitSet.  At a
+   * size a test can use, the scans are too cheap for a time limit to show.
+   */
+  @Test
+  void testPolicyKeepsNoBitSet() {
+    for (Field f : ElementAndAttributePolicyBasedSanitizerPolicy.class
+             .getDeclaredFields()) {
+      assertNotEquals(BitSet.class, f.getType(), f.getName());
     }
   }
 

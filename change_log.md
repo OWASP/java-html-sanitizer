@@ -23,7 +23,11 @@ Most recent at top.
       tag.  The check for `type=hidden` read the attributes, a linked list,
       by index: 40,000 attributes, 348 KB, took seven seconds under any
       policy, in every release since 20260921.1.
-    * None of these changes alters sanitized output.
+    * With a change listener, a policy that keeps the text of an element
+      such as `style` no longer takes quadratic time to report many `<`s
+      dropped from it.
+    * None of these changes alters sanitized output, or what a change
+      listener is told.
   * Release 20261110.1
     * The renderer writes `xmp`, `listing` and `plaintext` as `pre`, and a
       browser ends SVG and MathML content at `pre` although not at `xmp` or

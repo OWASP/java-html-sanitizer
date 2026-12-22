@@ -142,12 +142,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private final List<String> openElementStack = new ArrayList<>();
   /**
-   * How many entries on {@link #openElementStack} have each input name, with
-   * no key for a name that has none.  {@link #closeTag} asks this before it
-   * walks the stack for the entry to close.  A walk that finds one also pops
-   * everything it passed, so only one that finds none could repeat.
+   * How many entries on {@link #openElementStack} have each input name, as
+   * an array of one count.  {@link #closeTag} asks this before it walks the
+   * stack for the entry to close.  A walk that finds one also pops everything
+   * it passed, so only one that finds none could repeat.
    */
-  private final Map<String, Integer> openInputNameCounts = new HashMap<>();
+  private Map<String, int[]> openInputNameCounts = new HashMap<>();
   /**
    * Indices into {@link #openElementStack} of the output names that are not
    * null, innermost last: the elements that are open in the output now,
@@ -313,7 +313,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     skippedLastTagAsAttributeless = false;
     reopenedTableWasRenamed = false;
     openElementStack.clear();
-    openInputNameCounts.clear();
+    // Not cleared, which takes as long as the largest it has been.
+    openInputNameCounts = new HashMap<>();
     emittedOutputEntries.clear();
     tableScopeOutputEntries.clear();
     formScopeOutputEntries.clear();
@@ -336,7 +337,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     openElementStack.clear();
-    openInputNameCounts.clear();
+    // Not cleared, which takes as long as the largest it has been.
+    openInputNameCounts = new HashMap<>();
     emittedOutputEntries.clear();
     tableScopeOutputEntries.clear();
     formScopeOutputEntries.clear();
@@ -1207,6 +1209,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // What survives is written to the right of a cursor as the run is read, so
     // that the run is rewritten once rather than closed up around each '<'.
     int w = result.length();
+    int firstRange = nDroppedRanges;
     char after = NOTHING, afterThat = NOTHING;
     for (int r = result.length() - 1; r >= regionStart; --r) {
       char ch = result.charAt(r);
@@ -1220,6 +1223,15 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     result.delete(regionStart, w);
+    // Put what was recorded from right to left in the order it lay, which
+    // reportDroppedRanges would take quadratic time to do.
+    for (int a = firstRange, z = nDroppedRanges - 2; a < z; a += 2, z -= 2) {
+      int start = droppedRanges[a], end = droppedRanges[a + 1];
+      droppedRanges[a] = droppedRanges[z];
+      droppedRanges[a + 1] = droppedRanges[z + 1];
+      droppedRanges[z] = start;
+      droppedRanges[z + 1] = end;
+    }
     return result.length();
   }
 
@@ -1871,7 +1883,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   public void closeTag(String elementName) {
-    if (!openInputNameCounts.containsKey(elementName)) { return; }
+    int[] nOpen = openInputNameCounts.get(elementName);
+    if (nOpen == null || nOpen[0] == 0) { return; }
     int n = openElementStack.size();
     for (int i = n; i > 0;) {
       i -= 2;
@@ -2146,7 +2159,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     outputElementInForeignContent.clear(depth);
     openElementStack.add(elementName);
     openElementStack.add(adjustedElementName);
-    openInputNameCounts.merge(elementName, 1, Integer::sum);
+    ++openInputNameCounts.computeIfAbsent(elementName, name -> new int[1])[0];
     if (adjustedElementName != null) {
       emittedOutputEntries.add(openElementStack.size() - 1);
       if (isTableScopeOutputName(adjustedElementName)) {
@@ -2187,9 +2200,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private void forgetInputNamesFrom(int start, int end) {
     for (int i = start; i < end; i += 2) {
-      openInputNameCounts.computeIfPresent(
-          openElementStack.get(i),
-          (name, count) -> count > 1 ? count - 1 : null);
+      --openInputNameCounts.get(openElementStack.get(i))[0];
     }
   }
 

@@ -13,6 +13,9 @@ import java.util.Arrays;
  * operation but {@link #clear()} touches more than the indices it is given.
  */
 final class FlagVector {
+  /** Enough for the elements that the nesting limit lets be open. */
+  private static final int MAX_WORDS_KEPT = 8;
+
   private long[] words = new long[1];
 
   boolean get(int index) {
@@ -46,8 +49,15 @@ final class FlagVector {
     for (int i = from; i < to; ++i) { clear(i); }
   }
 
-  /** Clears every flag. */
+  /**
+   * Clears every flag.  Lets go of what a deep stack needed, so that a policy
+   * used for one deep document does not pay for it at each later one.
+   */
   void clear() {
-    Arrays.fill(words, 0L);
+    if (words.length > MAX_WORDS_KEPT) {
+      words = new long[1];
+    } else {
+      Arrays.fill(words, 0L);
+    }
   }
 }

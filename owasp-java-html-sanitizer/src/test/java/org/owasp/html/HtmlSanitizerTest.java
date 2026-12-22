@@ -1009,6 +1009,32 @@ class HtmlSanitizerTest {
   }
 
   /**
+   * What was dropped from literal text is found from right to left where a
+   * tag cuts the text off, and a listener hears of it from left to right.
+   */
+  @Test
+  void testManyTagStartsDroppedFromLiteralTextAreLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("style").allowTextIn("style").toFactory();
+    int[] nDropped = new int[1];
+    HtmlChangeListener<int[]> listener = new HtmlChangeListener<int[]>() {
+      @Override
+      public void discardedTag(int[] count, String elementName) {
+        ++count[0];
+      }
+      @Override
+      public void discardedAttributes(
+          int[] count, String tagName, String... attributeNames) {
+        // Not under test.
+      }
+    };
+    String html = "<style>" + repeat("<b", 2 * MANY) + "<i></style>";
+    String actual = assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> p.sanitize(html, listener, nDropped));
+    assertEquals("<style>" + repeat("b", 2 * MANY) + "</style>", actual);
+  }
+
+  /**
    * An element that none of the open ones can contain closes them all, inner
    * first, and what was dropped inside them stays open to later end tags.
    */
