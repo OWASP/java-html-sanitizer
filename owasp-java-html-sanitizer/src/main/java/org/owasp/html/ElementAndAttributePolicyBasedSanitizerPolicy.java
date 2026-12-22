@@ -29,7 +29,7 @@ package org.owasp.html;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -142,6 +142,22 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private final List<String> openElementStack = new ArrayList<>();
   /**
+   * How many entries on {@link #openElementStack} have each input name, as
+   * an array of one count, with no key for a name that has none.
+   * {@link #closeTag} asks this before it walks the stack for the entry to
+   * close.  A walk that finds one also pops everything it passed, so only one
+   * that finds none could repeat.
+   */
+  private Map<String, int[]> openInputNameCounts = new HashMap<>();
+  /**
+   * Indices into {@link #openElementStack} of the output names that are not
+   * null, innermost last: the elements that are open in the output now,
+   * which the nesting limit bounds.  The stack also holds an entry for every
+   * element that was dropped or whose output was closed early, which it does
+   * not bound, so a search for an open output element walks these instead.
+   */
+  private final IntVector emittedOutputEntries = new IntVector();
+  /**
    * Indices into {@link #openElementStack} of the output names that bound
    * the scope a form start is judged in: table, caption, select, td,
    * template and th, innermost last.  {@link #formStartTagUsesTableRules}
@@ -161,19 +177,19 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * element on {@link #openElementStack} was pushed, so that popping back to
    * {@code k} elements restores it.
    */
-  private final BitSet skipTextBeforeOpen = new BitSet();
+  private final FlagVector skipTextBeforeOpen = new FlagVector();
   /** The same for {@link #inKeptLiteralElement}. */
-  private final BitSet inKeptLiteralBeforeOpen = new BitSet();
+  private final FlagVector inKeptLiteralBeforeOpen = new FlagVector();
   /** The value of {@link #suppressOutputAndContent} before each open. */
-  private final BitSet suppressOutputAndContentBeforeOpen = new BitSet();
+  private final FlagVector suppressOutputAndContentBeforeOpen = new FlagVector();
   /** True inside a subtree the balancer cannot serialize safely. */
   private transient boolean suppressOutputAndContent;
   /** The same for {@link #inKeptCdataElement}. */
-  private final BitSet inKeptCdataBeforeOpen = new BitSet();
+  private final FlagVector inKeptCdataBeforeOpen = new FlagVector();
   /** The same for {@link #inForeignContent}. */
-  private final BitSet inForeignContentBeforeOpen = new BitSet();
+  private final FlagVector inForeignContentBeforeOpen = new FlagVector();
   /** Whether each emitted, stacked output element is in SVG or MathML. */
-  private final BitSet outputElementInForeignContent = new BitSet();
+  private final FlagVector outputElementInForeignContent = new FlagVector();
   /**
    * HTML elements whose content a browser reads as text up to the first end
    * tag of the same name, in any case: the raw-text and RCDATA elements,
@@ -298,6 +314,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     skippedLastTagAsAttributeless = false;
     reopenedTableWasRenamed = false;
     openElementStack.clear();
+    // Not cleared, which takes as long as the largest it has been.
+    openInputNameCounts = new HashMap<>();
+    emittedOutputEntries.clear();
     tableScopeOutputEntries.clear();
     formScopeOutputEntries.clear();
     skipTextBeforeOpen.clear();
@@ -319,6 +338,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     openElementStack.clear();
+    // Not cleared, which takes as long as the largest it has been.
+    openInputNameCounts = new HashMap<>();
+    emittedOutputEntries.clear();
     tableScopeOutputEntries.clear();
     formScopeOutputEntries.clear();
     skipTextBeforeOpen.clear();
@@ -398,8 +420,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   private boolean hasOpenHtmlOutputElement(String elementName) {
     @Nullable String outputContainer = outputContainerElementName;
-    for (int i = openElementStack.size() - 1;
-         i > 0 && outputContainer != null; i -= 2) {
+    for (int k = emittedOutputEntries.size();
+         --k >= 0 && outputContainer != null;) {
+      int i = emittedOutputEntries.get(k);
       if (!outputContainer.equals(openElementStack.get(i))) { continue; }
       if (!outputElementInForeignContent.get(i / 2)
           && elementName.equals(outputContainer)) {
@@ -508,6 +531,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     int depth = inputIndex / 2;
     int depthCount = openElementStack.size() / 2;
     boolean outerSkipText = skipTextBeforeOpen.get(depth);
+    forgetInputNamesFrom(inputIndex, inputIndex + 2);
     openElementStack.remove(inputIndex + 1);
     openElementStack.remove(inputIndex);
     keptCdataNameBeforeOpen.remove(depth);
@@ -518,18 +542,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     removeBitAt(inKeptCdataBeforeOpen, depth, depthCount);
     removeBitAt(inForeignContentBeforeOpen, depth, depthCount);
     removeBitAt(outputElementInForeignContent, depth, depthCount);
-    for (int k = 0; k < tableScopeOutputEntries.size(); ++k) {
-      int adjustedIndex = tableScopeOutputEntries.get(k);
-      if (adjustedIndex > inputIndex) {
-        tableScopeOutputEntries.set(k, adjustedIndex - 2);
-      }
-    }
-    for (int k = 0; k < formScopeOutputEntries.size(); ++k) {
-      int adjustedIndex = formScopeOutputEntries.get(k);
-      if (adjustedIndex > inputIndex) {
-        formScopeOutputEntries.set(k, adjustedIndex - 2);
-      }
-    }
+    shiftIndexedEntriesDown(emittedOutputEntries, inputIndex);
+    shiftIndexedEntriesDown(tableScopeOutputEntries, inputIndex);
+    shiftIndexedEntriesDown(formScopeOutputEntries, inputIndex);
     if (depth == depthCount - 1) {
       skipText = outerSkipText;
     } else {
@@ -551,8 +566,22 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         || formScopeOutputEntries.getLast() < retiredFormInputIndex;
   }
 
+  /**
+   * Adjusts an index of output names for the removal of the entry whose input
+   * name was at {@code inputIndex}.  That entry had no output name, so it is
+   * not in {@code entries}, which are in ascending order.
+   */
+  private static void shiftIndexedEntriesDown(
+      IntVector entries, int inputIndex) {
+    for (int k = entries.size(); --k >= 0;) {
+      int adjustedIndex = entries.get(k);
+      if (adjustedIndex <= inputIndex) { break; }
+      entries.set(k, adjustedIndex - 2);
+    }
+  }
+
   /** Removes one logical depth from a parallel stack bit set. */
-  private static void removeBitAt(BitSet bits, int index, int size) {
+  private static void removeBitAt(FlagVector bits, int index, int size) {
     for (int i = index; i + 1 < size; ++i) {
       bits.set(i, bits.get(i + 1));
     }
@@ -589,7 +618,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   public boolean retireOutputTableForForm(boolean allowInputTable) {
     int n = openElementStack.size();
     int tableInputIndex = -1;
-    for (int i = n - 1; i > 0; i -= 2) {
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int i = emittedOutputEntries.get(k);
       String adjustedElementName = openElementStack.get(i);
       if ("table".equals(adjustedElementName)) {
         if (!allowInputTable
@@ -599,8 +629,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         tableInputIndex = i - 1;
         break;
       }
-      if (adjustedElementName != null
-          && !outputElementInForeignContent.get(i / 2)
+      if (!outputElementInForeignContent.get(i / 2)
           && ("caption".equals(adjustedElementName)
               || "select".equals(adjustedElementName)
               || "td".equals(adjustedElementName)
@@ -661,6 +690,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         closeOutputElement(tagNameToClose, j);
       }
     }
+    forgetInputNamesFrom(tableInputIndex + 2, n);
     openElementStack.subList(tableInputIndex + 2, n).clear();
     openElementStack.set(tableInputIndex + 1, null);
     forgetIndexedOutputEntriesFrom(tableInputIndex + 1);
@@ -1180,6 +1210,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // What survives is written to the right of a cursor as the run is read, so
     // that the run is rewritten once rather than closed up around each '<'.
     int w = result.length();
+    int firstRange = nDroppedRanges;
     char after = NOTHING, afterThat = NOTHING;
     for (int r = result.length() - 1; r >= regionStart; --r) {
       char ch = result.charAt(r);
@@ -1193,6 +1224,16 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     result.delete(regionStart, w);
+    // These were recorded from right to left.  Put them in the order they
+    // lay, which keeps all the ranges in order: they are after every range
+    // recorded before, and the next one recorded is after them or covers them.
+    for (int a = firstRange, z = nDroppedRanges - 2; a < z; a += 2, z -= 2) {
+      int start = droppedRanges[a], end = droppedRanges[a + 1];
+      droppedRanges[a] = droppedRanges[z];
+      droppedRanges[a + 1] = droppedRanges[z + 1];
+      droppedRanges[z] = start;
+      droppedRanges[z + 1] = end;
+    }
     return result.length();
   }
 
@@ -1341,20 +1382,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   private void reportDroppedRanges(String elementName, String text) {
     int n = nDroppedRanges;
     nDroppedRanges = 0;
-    // A '<' that a removal left able to open a tag is found after the text
-    // that follows it has been looked at, so the ranges can be a little out of
-    // order.  Insertion sort, since they almost always are in it.
-    for (int k = 2; k < n; k += 2) {
-      int start = droppedRanges[k], end = droppedRanges[k + 1];
-      int j = k;
-      while (j > 0 && droppedRanges[j - 2] > start) {
-        droppedRanges[j] = droppedRanges[j - 2];
-        droppedRanges[j + 1] = droppedRanges[j - 1];
-        j -= 2;
-      }
-      droppedRanges[j] = start;
-      droppedRanges[j + 1] = end;
-    }
     for (int k = 0; k < n; k += 2) {
       droppedTextListener.droppedText(
           elementName,
@@ -1627,19 +1654,14 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         outputForeignContent.foreignElementsPoppedByStartTag(
             adjustedElementName, attrs);
     if (foreignElementsToClose != 0) {
-      int inputIndex = openElementStack.size();
-      while (inputIndex > 0 && foreignElementsToClose != 0) {
-        inputIndex -= 2;
-        if (openElementStack.get(inputIndex + 1) != null) {
-          --foreignElementsToClose;
-        }
-      }
-      if (foreignElementsToClose == 0) {
-        retireOutputSuffixKeepingLogical(inputIndex);
+      int k = emittedOutputEntries.size() - foreignElementsToClose;
+      if (k >= 0) {
+        retireOutputSuffixKeepingLogical(emittedOutputEntries.get(k) - 1);
       }
     }
     if ("form".equals(adjustedElementName)) {
-      for (int i = openElementStack.size() - 1; i > 0; i -= 2) {
+      for (int k = emittedOutputEntries.size(); --k >= 0;) {
+        int i = emittedOutputEntries.get(k);
         if (outputElementInForeignContent.get(i / 2)) { continue; }
         String outputName = openElementStack.get(i);
         if ("p".equals(outputName)) {
@@ -1650,19 +1672,18 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     int child = METADATA.indexForName(adjustedElementName);
-    while (true) {
-      int parentAdjustedIndex = -1;
-      for (int i = openElementStack.size() - 1; i > 0; i -= 2) {
-        if (openElementStack.get(i) != null) {
-          parentAdjustedIndex = i;
-          break;
-        }
-      }
-      if (parentAdjustedIndex < 0) { return; }
-      String parentName = openElementStack.get(parentAdjustedIndex);
-      int parent = METADATA.indexForName(parentName);
-      if (METADATA.canContain(parent, child)) { return; }
-      retireOutputSuffixKeepingLogical(parentAdjustedIndex - 1);
+    // Close every output element up to the innermost that can contain the
+    // child, in one step: each step rebuilds all the entries above it.
+    int outermostToClose = -1;
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int parentAdjustedIndex = emittedOutputEntries.get(k);
+      int parent = METADATA.indexForName(
+          openElementStack.get(parentAdjustedIndex));
+      if (METADATA.canContain(parent, child)) { break; }
+      outermostToClose = parentAdjustedIndex;
+    }
+    if (outermostToClose >= 0) {
+      retireOutputSuffixKeepingLogical(outermostToClose - 1);
     }
   }
 
@@ -1850,6 +1871,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   public void closeTag(String elementName) {
+    if (!openInputNameCounts.containsKey(elementName)) { return; }
     int n = openElementStack.size();
     for (int i = n; i > 0;) {
       i -= 2;
@@ -1892,6 +1914,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       retiredFormInputIndex = -1;
       retiredFormDefersToOutputFormatting = false;
     }
+    forgetInputNamesFrom(inputNameIndex, n);
     openElementStack.subList(inputNameIndex, n).clear();
     forgetIndexedOutputEntriesFrom(inputNameIndex);
     int depth = inputNameIndex / 2;
@@ -2070,7 +2093,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   /** Whether an emitted template remains below {@code stackIndex}. */
   private boolean hasOpenOutputTemplateBelow(int stackIndex) {
-    for (int i = 1; i < stackIndex; i += 2) {
+    for (int k = 0, n = emittedOutputEntries.size(); k < n; ++k) {
+      int i = emittedOutputEntries.get(k);
+      if (i >= stackIndex) { break; }
       if (!outputElementInForeignContent.get(i / 2)
           && "template".equals(openElementStack.get(i))) {
         return true;
@@ -2082,7 +2107,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   /** Whether an emitted table keeps the output pointer's form out of scope. */
   private boolean outputFormIsBlockedByTableScope() {
     boolean sawTable = false;
-    for (int i = openElementStack.size() - 1; i > 0; i -= 2) {
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int i = emittedOutputEntries.get(k);
       if (outputElementInForeignContent.get(i / 2)) { continue; }
       String adjustedElementName = openElementStack.get(i);
       if ("table".equals(adjustedElementName)) {
@@ -2120,9 +2146,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     outputElementInForeignContent.clear(depth);
     openElementStack.add(elementName);
     openElementStack.add(adjustedElementName);
-    if (adjustedElementName != null
-        && isTableScopeOutputName(adjustedElementName)) {
-      tableScopeOutputEntries.add(openElementStack.size() - 1);
+    ++openInputNameCounts.computeIfAbsent(elementName, name -> new int[1])[0];
+    if (adjustedElementName != null) {
+      emittedOutputEntries.add(openElementStack.size() - 1);
+      if (isTableScopeOutputName(adjustedElementName)) {
+        tableScopeOutputEntries.add(openElementStack.size() - 1);
+      }
     }
   }
 
@@ -2152,8 +2181,25 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         || "th".equals(adjustedElementName);
   }
 
+  /**
+   * Uncounts the input names of the entries from {@code start} up to
+   * {@code end}, which are about to be removed from the stack.
+   */
+  private void forgetInputNamesFrom(int start, int end) {
+    for (int i = start; i < end; i += 2) {
+      String name = openElementStack.get(i);
+      if (--openInputNameCounts.get(name)[0] == 0) {
+        openInputNameCounts.remove(name);
+      }
+    }
+  }
+
   /** Drops the indexed output entries at or above {@code stackIndex}. */
   private void forgetIndexedOutputEntriesFrom(int stackIndex) {
+    while (!emittedOutputEntries.isEmpty()
+        && emittedOutputEntries.getLast() >= stackIndex) {
+      emittedOutputEntries.removeLast();
+    }
     while (!tableScopeOutputEntries.isEmpty()
         && tableScopeOutputEntries.getLast() >= stackIndex) {
       tableScopeOutputEntries.removeLast();

@@ -410,16 +410,20 @@ public final class HtmlSanitizer {
     }
 
     /**
-     * Whether the node with this identity is still on the tracked stack.
-     * False once a breakout or an end tag has popped it, and when the
-     * context is unknown.
+     * The number of nodes on the tracked stack, at most {@link #MAX_DEPTH}.
+     * A node leaves it once a breakout or an end tag pops it, and all do
+     * when the context becomes unknown.
      */
-    boolean isNodeOpen(int serial) {
-      if (unknown || serial == 0) { return false; }
-      for (int i = openElements.size(); --i >= 0;) {
-        if (openElements.get(i).serial == serial) { return true; }
-      }
-      return false;
+    int openNodeCount() {
+      return unknown ? 0 : openElements.size();
+    }
+
+    /**
+     * The identity of the node at {@code index} on the tracked stack, never
+     * zero.  Nodes further up the stack were pushed later.
+     */
+    int openNodeSerial(int index) {
+      return openElements.get(index).serial;
     }
 
     /**
@@ -1091,10 +1095,13 @@ public final class HtmlSanitizer {
     }
 
     private static boolean hasHiddenInputType(List<String> attrs) {
-      for (int i = 0; i + 1 < attrs.size(); i += 2) {
-        if ("type".equals(attrs.get(i))) {
+      for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
+        String name = it.next();
+        if (!it.hasNext()) { break; }
+        String value = it.next();
+        if ("type".equals(name)) {
           // The tokenizer drops all but the first of duplicate attributes.
-          return asciiEqualsIgnoreCase("hidden", attrs.get(i + 1));
+          return asciiEqualsIgnoreCase("hidden", value);
         }
       }
       return false;

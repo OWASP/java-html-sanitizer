@@ -1,6 +1,33 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
+  * Next release
+    * Many unclosed `svg` or `math` tags that the policy does not allow no
+      longer make later `li` tags take time quadratic in the input.  Each
+      `li` start tag walked all of them: 64,000 `<svg>` tags and then
+      64,000 `<li>` tags, 576 KB in total, took over three seconds under
+      any policy that does not allow the root, including those in
+      `Sanitizers`, in every release since 20260921.1.  Reported by LUECAT
+      (@luecat).  GHSA-3473-5gxv-83qc.
+    * Other steps whose cost grew with elements the policy dropped, or
+      closed early in the output, are fixed with it.  Under a policy that
+      allows `svg` but not `math`, or the reverse, text and other elements
+      inside the allowed root took quadratic time in the same way.  So did
+      an end tag for an element that is not open in the policy, such as the
+      second one sent for some implied tables, under any policy; 20240325.1
+      and 20260313.1 do this too.  So did looking for an open form, list,
+      table, paragraph or template, and for the element that an end tag in
+      SVG or MathML closes.
+    * An `input` tag with many attributes inside an SVG or MathML
+      integration point in a table no longer takes time quadratic in the
+      tag.  The check for `type=hidden` read the attributes, a linked list,
+      by index: 40,000 attributes, 348 KB, took seven seconds under any
+      policy, in every release since 20260921.1.
+    * With a change listener, a policy that keeps the text of an element
+      such as `style` no longer takes quadratic time to report many `<`s
+      dropped from it.
+    * None of these changes alters sanitized output, or what a change
+      listener is told.
   * Release 20261110.1
     * The renderer writes `xmp`, `listing` and `plaintext` as `pre`, and a
       browser ends SVG and MathML content at `pre` although not at `xmp` or
