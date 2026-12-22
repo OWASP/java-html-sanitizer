@@ -854,6 +854,72 @@ class HtmlSanitizerTest {
   }
 
   /**
+   * GHSA-3473-5gxv-83qc.  An svg or math root the policy drops does not count
+   * toward the nesting limit either, so a run of unclosed ones grows without
+   * bound, and each list item start asked every one of them whether the item
+   * had just broken out of it: 576 KB took over three seconds.
+   */
+  @Test
+  void testListItemsAfterManyDroppedForeignRootsAreLinear() {
+    int n = 200_000;
+    for (String root : new String[] { "<svg>", "<math>" }) {
+      String input = repeat(root, n) + repeat("<li>", n);
+      String out = assertTimeoutPreemptively(
+          Duration.ofSeconds(20), () -> Sanitizers.BLOCKS.sanitize(input));
+      assertEquals("<ul>" + repeat("<li></li>", n) + "</ul>", out);
+      assertEquals("", assertTimeoutPreemptively(
+          Duration.ofSeconds(20), () -> Sanitizers.LINKS.sanitize(input)));
+    }
+  }
+
+  /**
+   * As above where the policy emits one root and drops those inside it, so
+   * that some root was emitted but walking the rest is still quadratic.
+   */
+  @Test
+  void testListItemsAfterDroppedRootsInAnEmittedRootAreLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("svg", "ul", "li").toFactory();
+    int n = 200_000;
+    String input = "<svg>" + repeat("<math>", n) + repeat("<li>", n);
+    String out = assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> p.sanitize(input));
+    assertEquals(p.sanitize("<svg><math><li>").replace(
+        "<li></li>", repeat("<li></li>", n)), out);
+    assertTrue(out.contains("<li></li><li></li>"), "no list items");
+  }
+
+  /**
+   * Text and elements inside an emitted root look for the innermost emitted
+   * root they are in, which walked the dropped ones inside it.  No list item
+   * is needed for that.
+   */
+  @Test
+  void testContentAfterDroppedRootsInAnEmittedRootIsLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("svg", "foreignObject", "p", "br").toFactory();
+    int n = 200_000;
+    // The unmatched end tags keep the text nodes apart.
+    String text = "<svg>" + repeat("<math>", n) + repeat("x</i>", n);
+    assertEquals("<svg>" + repeat("x", n) + "</svg>",
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(20), () -> p.sanitize(text)));
+    String elements = "<svg><foreignObject>" + repeat("<math>", n)
+        + repeat("x<br>", n);
+    assertEquals(
+        "<svg><foreignObject>" + repeat("x<br />", n)
+        + "</foreignObject></svg>",
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(20), () -> p.sanitize(elements)));
+  }
+
+  private static String repeat(String s, int n) {
+    StringBuilder sb = new StringBuilder(s.length() * n);
+    for (int i = 0; i < n; ++i) { sb.append(s); }
+    return sb.toString();
+  }
+
+  /**
    * Issue #205.  A tag dropped for exceeding the nesting limit is discarded
    * from the input, so a listener should hear about it.  The tag balancer runs
    * upstream of the policy, and so upstream of HtmlChangeReporter, so this

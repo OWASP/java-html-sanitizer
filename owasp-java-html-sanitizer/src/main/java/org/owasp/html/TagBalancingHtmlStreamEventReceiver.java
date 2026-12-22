@@ -139,15 +139,18 @@ public class TagBalancingHtmlStreamEventReceiver
   private final IntVector passthroughDepths = new IntVector();
   private final IntVector passthroughSerials = new IntVector();
   /**
-   * Whether the policy emitted each forwarded element as an SVG or MathML
-   * element, by index into {@link #passthroughNames}, and the indices of the
-   * forwarded SVG and MathML roots, innermost last.  Together they say
-   * whether the output entered the input's current foreign region: a root
-   * the policy dropped, or renamed to an HTML element, leaves the elements
-   * inside it as ordinary HTML in the output.
+   * The indices into {@link #passthroughNames} of the forwarded SVG and
+   * MathML roots, innermost last, and of those among them that the policy
+   * emitted as an SVG or MathML element.  Together they say whether the
+   * output entered the input's current foreign region: a root the policy
+   * dropped, or renamed to an HTML element, leaves the elements inside it as
+   * ordinary HTML in the output.
+   * <p>
+   * The nesting limit bounds the emitted roots but not the dropped ones, so
+   * only the emitted ones may be walked for each tag or text node.
    */
-  private final BitSet passthroughOutputForeign = new BitSet();
   private final IntVector passthroughForeignRoots = new IntVector();
+  private final IntVector emittedPassthroughForeignRoots = new IntVector();
   /**
    * The element each entry in {@link #openElements} became after policy
    * application, or {@link #NO_OUTPUT_ELEMENT} when the policy dropped it or
@@ -750,8 +753,8 @@ public class TagBalancingHtmlStreamEventReceiver
     passthroughIndicesByName.clear();
     passthroughDepths.clear();
     passthroughSerials.clear();
-    passthroughOutputForeign.clear();
     passthroughForeignRoots.clear();
+    emittedPassthroughForeignRoots.clear();
     outputlessTablesWithEmittedParts.clear();
     outputlessImpliedListAfterEmittedItem = -1;
     outputSelectHasText = false;
@@ -2104,9 +2107,8 @@ public class TagBalancingHtmlStreamEventReceiver
     int root = -1;
     boolean poppedInnerRoot = false;
     boolean rootIsOpen = false;
-    for (int i = passthroughForeignRoots.size(); --i >= 0;) {
-      int candidate = passthroughForeignRoots.get(i);
-      if (!passthroughOutputForeign.get(candidate)) { continue; }
+    for (int i = emittedPassthroughForeignRoots.size(); --i >= 0;) {
+      int candidate = emittedPassthroughForeignRoots.get(i);
       if (root < 0) { root = candidate; }
       if (foreignContent.isNodeOpen(passthroughSerials.get(candidate))) {
         root = candidate;
@@ -3748,10 +3750,9 @@ public class TagBalancingHtmlStreamEventReceiver
 
   /** Whether this start just broke out of a forwarded output foreign root. */
   private boolean listItemStartPoppedForwardedForeignRoot() {
-    for (int i = passthroughForeignRoots.size(); --i >= 0;) {
-      int root = passthroughForeignRoots.get(i);
-      if (passthroughOutputForeign.get(root)
-          && !foreignContent.isNodeOpen(passthroughSerials.get(root))) {
+    for (int i = emittedPassthroughForeignRoots.size(); --i >= 0;) {
+      int root = emittedPassthroughForeignRoots.get(i);
+      if (!foreignContent.isNodeOpen(passthroughSerials.get(root))) {
         return true;
       }
     }
@@ -4832,12 +4833,12 @@ public class TagBalancingHtmlStreamEventReceiver
     }
     passthroughDepths.add(openElements.size());
     passthroughSerials.add(serial);
-    passthroughOutputForeign.set(
-        index,
-        lastOutputElementUsedForeignContentRules()
-            || lastOutputElementIsForeignRoot());
     if (isForeignContentRoot(canonElementName)) {
       passthroughForeignRoots.add(index);
+      if (lastOutputElementUsedForeignContentRules()
+          || lastOutputElementIsForeignRoot()) {
+        emittedPassthroughForeignRoots.add(index);
+      }
     }
   }
 
@@ -4855,8 +4856,9 @@ public class TagBalancingHtmlStreamEventReceiver
    * innermost forwarded SVG or MathML root was emitted as a foreign element.
    */
   private boolean forwardedForeignRootEnteredOutput() {
-    return !passthroughForeignRoots.isEmpty()
-        && passthroughOutputForeign.get(passthroughForeignRoots.getLast());
+    return !emittedPassthroughForeignRoots.isEmpty()
+        && emittedPassthroughForeignRoots.getLast()
+            == passthroughForeignRoots.getLast();
   }
 
   /** The innermost forwarded element with this canonical name, or -1. */
@@ -4903,10 +4905,13 @@ public class TagBalancingHtmlStreamEventReceiver
     }
     passthroughDepths.removeLast();
     passthroughSerials.removeLast();
-    passthroughOutputForeign.clear(last);
     if (!passthroughForeignRoots.isEmpty()
         && passthroughForeignRoots.getLast() == last) {
       passthroughForeignRoots.removeLast();
+    }
+    if (!emittedPassthroughForeignRoots.isEmpty()
+        && emittedPassthroughForeignRoots.getLast() == last) {
+      emittedPassthroughForeignRoots.removeLast();
     }
     if (emitCloseTag) {
       underlying.closeTag(canonElementName);
