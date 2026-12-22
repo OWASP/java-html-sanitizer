@@ -11,6 +11,7 @@ Most recent at top.
 
 | Researcher | Advisory or fix | Finding | Fixed in |
 | ---------- | -------- | ------- | -------- |
+| LUECAT ([@luecat](https://github.com/luecat)) | [GHSA-3473-5gxv-83qc](https://github.com/OWASP/java-html-sanitizer/security/advisories/GHSA-3473-5gxv-83qc) | Unclosed `svg` or `math` tags followed by `li` tags took quadratic time | 20261223.1 |
 | Irhas Abdul Rosyid ([@analisaperlengkapan](https://github.com/analisaperlengkapan)) | [PR #541](https://github.com/OWASP/java-html-sanitizer/pull/541) | `xmp`, written as `pre`, ended SVG content in the browser but not in the sanitizer, so `image` became `img` | 20261110.1 |
 | Irhas Abdul Rosyid ([@analisaperlengkapan](https://github.com/analisaperlengkapan)) | [PR #534](https://github.com/OWASP/java-html-sanitizer/pull/534) | HTML `<image>` interpreted as `img` outside foreign content | 20261107.1 |
 | Irhas Abdul Rosyid ([@analisaperlengkapan](https://github.com/analisaperlengkapan)) | [PR #533](https://github.com/OWASP/java-html-sanitizer/pull/533) | Renderer-elided URL characters could create an authority after validation | 20261107.1 |
