@@ -47,6 +47,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -1734,6 +1735,50 @@ class HtmlPolicyBuilderTest {
     assertEquals("<p>Some</p><div style=\"display:node\">Text</div>",
         disallowTextPolicy.sanitize(
             "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>"));
+  }
+
+  /**
+   * The renderer elides a form feed, so a {@code <} before one, in the text
+   * of an element written as it is, must not wait for a name to follow it.
+   */
+  @Test
+  void testElidedSpaceDoesNotHideATagInLiteralText() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("title", "style")
+        .allowTextIn("title", "style")
+        .toFactory();
+    for (String gap : new String[] {
+        "\f", "\f\f", "\0", "\u000b", "\f\0", "\ufffe", "\ud800", "\u007f",
+        "",
+    }) {
+      String[][] chunkings = {
+          { "<" + gap + "/title", ">", "<" + gap + "img src=x onerror=f() ",
+            ">" },
+          { "<", gap + "/title", ">", "<", gap, "img src=x onerror=f() ", ">" },
+          { "<" + gap, "/title>", "<" + gap, "img src=x onerror=f() >" },
+          { "<" + gap + "/title><" + gap + "img src=x onerror=f() >" },
+      };
+      for (String[] chunks : chunkings) {
+        StringBuilder sb = new StringBuilder();
+        HtmlSanitizer.Policy policy = p.apply(
+            HtmlStreamRenderer.create(sb, Handler.DO_NOTHING));
+        policy.openDocument();
+        policy.openTag("title", new ArrayList<>());
+        policy.openTag("style", new ArrayList<>());
+        for (String chunk : chunks) { policy.text(chunk); }
+        policy.closeTag("style");
+        policy.closeTag("title");
+        policy.closeDocument();
+        String out = sb.toString();
+        String message = Arrays.toString(chunks) + " gave " + out;
+        assertFalse(out.contains("<img"), message);
+        assertEquals(
+            out.lastIndexOf("</title"), out.indexOf("</title"), message);
+      }
+    }
+    // A space that the output keeps still lets the '<' stay.
+    assertEquals(
+        "<style>a < b</style>", p.sanitize("<style>a < b</style>"));
   }
 
   @Test

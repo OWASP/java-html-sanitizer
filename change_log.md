@@ -12,6 +12,11 @@ Most recent at top.
       no longer holds the empty form, a form still open when a later one
       starts is closed before it, and SVG and MathML content holding a form
       or template is closed before the tag that ends it for a browser.
+    * Text that a preprocessor or other caller supplies can no longer end a
+      kept element such as `title` early from inside a `style` in it.  A `<`
+      followed by a form feed stayed in the text, since a space cannot start
+      a tag, but the renderer elides the form feed.  Parsed HTML holds no
+      form feed by then and was not affected.
   * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each

@@ -1035,9 +1035,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     }
     // The rest holds no tag.  A '<' in it stays if a '>' follows it in this
     // chunk, since it opened no tag and nothing after it can change that,
-    // or if HTML whitespace follows it, which starts no tag in any browser
-    // state.  Otherwise it is left dangling, and a later chunk could
-    // complete it, so it goes.
+    // or if HTML whitespace that the output keeps follows it, which starts no
+    // tag in any browser state.  A form feed is whitespace too, but the
+    // renderer elides it.  Otherwise it is left dangling, and a later chunk
+    // could complete it, so it goes.
     int lastGt = text.lastIndexOf('>');
     if (pos < len) {
       runInputStart = pos;
@@ -1046,7 +1047,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     for (int c = pos; c < len; ++c) {
       char ch = text.charAt(c);
       if (ch != '<' || c < lastGt
-          || (c + 1 < len && Strings.isHtmlSpace(text.charAt(c + 1)))) {
+          || (c + 1 < len && isKeptHtmlSpace(text.charAt(c + 1)))) {
         result.append(ch);
       } else {
         recordDroppedRange(c, c + 1);
@@ -1144,6 +1145,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           || Encoding.isPossiblyElidedCodeunit(ch) ? p : -1;
     }
     return -1;  // The chunk ends inside the name, so no '>' follows it.
+  }
+
+  /** True for HTML whitespace that is still there in the output. */
+  private static boolean isKeptHtmlSpace(char ch) {
+    return Strings.isHtmlSpace(ch) && !Encoding.isPossiblyElidedCodeunit(ch);
   }
 
   /** True if a tag name can start with {@code ch}. */
