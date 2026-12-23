@@ -1883,6 +1883,19 @@ class HtmlPolicyBuilderTest {
         "<div>x</div>",
         urls.sanitize(
             "<div style=\"background-image:url(" + longValue + ")\">x</div>"));
+
+    PolicyFactory element = new HtmlPolicyBuilder()
+        .allowElements(
+            (name, attrs) -> attrs.stream().allMatch(
+                s -> recursive.matcher(s).matches()) ? name : null,
+            "div")
+        .allowAttributes("title").onElements("div")
+        .toFactory();
+    assertEquals(
+        "x<div title=\"b\">y</div>",
+        element.sanitize(
+            "<div title=\"" + longValue + "\">x</div>"
+            + "<div title=\"b\">y</div>"));
   }
 
   /**

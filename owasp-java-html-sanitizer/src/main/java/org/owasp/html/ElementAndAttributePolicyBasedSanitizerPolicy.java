@@ -1558,7 +1558,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           return;
         }
         if (modeEmitsOutput(mode)
-            && endTagCouldExposeOpenForm(adjustedElementName, attrs)) {
+            && (endTagCouldExposeOpenForm(adjustedElementName, attrs)
+                || couldLeaveFormattingMarker(adjustedElementName, attrs))) {
           deferOpenTag(elementName);
           if (mode == OpenTagMode.EMIT_SUPPRESS_SUBTREE
               && !HtmlTextEscapingMode.isVoidElement(elementName)) {
@@ -1757,11 +1758,76 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // With an svg or math open and the context unknown, as in a template that
     // an element policy made of another element, the template around this
     // element may be SVG or MathML in the browser, and so may a template
-    // here.  A form is then not shielded from the ones around it.
+    // here.  A form is then not shielded from the ones around it, and the end
+    // tag of a template can close the wrong one, which also strands a
+    // formatting element open around both.
     return (templateContext == null || templateContext.isUnknown())
         && hasOpenOutputElement("svg", "math")
-        && (!isForm || outputForeignContent.formElementPointerIsSet()
-            || hasOpenOutputElement("form", "form"));
+        && (outputForeignContent.formElementPointerIsSet()
+            || hasOpenOutputElement("form", "form")
+            || (!isForm && hasOpenOutputFormatting()));
+  }
+
+  /**
+   * Whether this start tag could make a browser pop an object, applet or
+   * marquee without its end tag.  These put a marker on the browser's list of
+   * formatting elements, which only their own end tag takes off.  A marker
+   * left behind hides the formatting elements before it from their end tags,
+   * so that a link or a bold in the output is reconstructed around whatever
+   * follows the output.
+   * <p>
+   * A table part pops them where there is no table between, which takes a
+   * policy that renames elements, or a template: a table part in it switches
+   * it to a table mode, in which the next one pops what is open.  A table
+   * start tag pops them only where they are in a table but in no cell or
+   * caption of it.
+   */
+  private boolean couldLeaveFormattingMarker(
+      String adjustedElementName, List<String> attrs) {
+    HtmlSanitizer.ForeignContentContext templateContext =
+        currentOutputTemplateForeignContent();
+    if (putsMarkerOnFormattingList(adjustedElementName)) {
+      return hasOpenOutputTemplateBelow(openElementStack.size())
+          && (templateContext == null || templateContext.isUnknown());
+    }
+    if (!isHtmlTablePart(adjustedElementName)
+        || (templateContext != null ? templateContext : outputForeignContent)
+            .startTagUsesForeignContentRules(adjustedElementName, attrs)) {
+      return false;
+    }
+    boolean isTable = "table".equals(adjustedElementName);
+    boolean sawMarker = false;
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int i = emittedOutputEntries.get(k);
+      if (outputElementInForeignContent.get(i / 2)) { continue; }
+      String openName = openElementStack.get(i);
+      if (putsMarkerOnFormattingList(openName)) {
+        if (!isTable) { return true; }
+        sawMarker = true;
+      } else if ("template".equals(openName) || "caption".equals(openName)
+          || "td".equals(openName) || "th".equals(openName)) {
+        return false;
+      } else if (isHtmlTablePart(openName)) {
+        return sawMarker;
+      }
+    }
+    return false;
+  }
+
+  /** Whether a formatting element is open in the output. */
+  private boolean hasOpenOutputFormatting() {
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      if (HtmlSanitizer.FORMATTING_ELEMENT_NAMES.contains(
+              openElementStack.get(emittedOutputEntries.get(k)))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean putsMarkerOnFormattingList(String name) {
+    return HtmlSanitizer.ACTIVE_FORMATTING_MARKER_ELEMENT_NAMES
+        .contains(name);
   }
 
   /** Whether an emitted element of either name is open in the output. */
@@ -1882,7 +1948,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       // are unique.
       removeDuplicateAttributes(attrs);
 
-      adjustedElementName = policies.elPolicy.apply(elementName, attrs);
+      try {
+        adjustedElementName = policies.elPolicy.apply(elementName, attrs);
+      } catch (StackOverflowError ex) {
+        // As for an attribute policy.
+        adjustedElementName = null;
+      }
       if (adjustedElementName != null) {
         // Judge the element under the name the output will carry.  The
         // library's renderer writes xmp, listing and plaintext as pre, and

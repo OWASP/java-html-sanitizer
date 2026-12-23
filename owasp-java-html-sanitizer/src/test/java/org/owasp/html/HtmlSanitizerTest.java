@@ -3590,6 +3590,83 @@ class HtmlSanitizerTest {
     }
   }
 
+  /**
+   * A table part that pops an object, applet or marquee leaves its marker on
+   * a browser's list of formatting elements, which then keeps a link or bold
+   * before it from ending.
+   */
+  @Test
+  void testTablePartsDoNotStrandAFormattingMarker() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "form", "template", "a", "b", "object", "marquee", "table",
+            "tbody", "tr", "td", "caption", "colgroup")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    PolicyFactory noTable = new HtmlPolicyBuilder()
+        .allowElements("form", "template", "b", "caption", "object", "tr")
+        .toFactory();
+    PolicyFactory renamed = new HtmlPolicyBuilder()
+        .allowElements("form", "b", "table", "td", "applet")
+        .allowElements((name, attrs) -> "applet", "tr")
+        .toFactory();
+    PolicyFactory foreign = new HtmlPolicyBuilder()
+        .allowElements("svg", "template", "p", "col", "table", "b")
+        .toFactory();
+    Object[][] cases = {
+        {
+          p,
+          "<template><colgroup></colgroup><a href=\"https://e.com/\"><object>"
+          + "<colgroup></colgroup></object></a></template>",
+          "<template><colgroup></colgroup><a href=\"https://e.com/\"><table>"
+          + "<colgroup></colgroup></table></a></template>",
+        },
+        {
+          p,
+          "<form><b><template><caption></caption><b><marquee><table><caption>"
+          + "</caption></table></marquee></b></template></b></form>",
+          "<form><b><template><caption></caption><b><table><caption>"
+          + "</caption></table></b></template></b></form>",
+        },
+        {
+          noTable,
+          "<form><template><b><template><caption><object><tr></template>"
+          + "</template>",
+          "<form><template><b><template><caption><tr></tr></caption>"
+          + "</template></b></template></form>",
+        },
+        {
+          renamed,
+          "<form><b><applet><b><td>",
+          "<form><b><applet><b><table><applet></applet></table></b></applet>"
+          + "</b></form>",
+        },
+        // A marker that nothing can strand stays.
+        {
+          p,
+          "<b><object><table><caption>x</caption></table></object></b>",
+          "<b><object><table><caption>x</caption></table></object></b>",
+        },
+        {
+          p,
+          "<template><b><object>x</object></b></template>",
+          "<template><b><object>x</object></b></template>",
+        },
+        // Nor does a template go where no form or formatting is open.
+        {
+          foreign,
+          "<template></template><svg><template><p><template><col></template>",
+          "<template></template><svg><template><p><template><col />"
+          + "</template></p></template></svg>",
+        },
+    };
+    for (Object[] c : cases) {
+      String input = (String) c[1];
+      assertEquals(c[2], ((PolicyFactory) c[0]).sanitize(input), input);
+    }
+  }
+
   /** Random nestings of forms, tables and foreign content end where they end. */
   @Test
   void testRandomFormsDoNotTakeInWhatFollowsTheOutput() throws Exception {

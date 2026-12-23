@@ -1302,13 +1302,13 @@ public final class HtmlSanitizer {
           "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small",
           "strike", "strong", "tt", "u", "applet", "marquee", "object");
 
-  private static final Set<String> FORMATTING_ELEMENT_NAMES
+  static final Set<String> FORMATTING_ELEMENT_NAMES
       = j8().setOf(
           "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small",
           "strike", "strong", "tt", "u");
 
   /** Elements whose end tags clear the active formatting list to a marker. */
-  private static final Set<String> ACTIVE_FORMATTING_MARKER_ELEMENT_NAMES
+  static final Set<String> ACTIVE_FORMATTING_MARKER_ELEMENT_NAMES
       = j8().setOf("applet", "marquee", "object");
 
   /** The HTML elements that bound the default scope. */

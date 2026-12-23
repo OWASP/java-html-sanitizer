@@ -17,17 +17,26 @@ Most recent at top.
       or made by renaming another element, is dropped, and a change listener
       is told.  SVG and MathML forms and templates in the places above are
       dropped and their content is kept.
+    * A link or other formatting element in a `template` is no longer
+      wrapped around the part of the page that follows the sanitized output.
+      With a policy that allows `template`, a formatting element, `object`,
+      `applet` or `marquee`, and table parts, a browser could leave the
+      `object` without its end tag, which hides the formatting element from
+      its own.  An `object`, `applet` or `marquee` in a `template` after a
+      table part, and a table part directly in one of them, are dropped.  A
+      policy that renames other elements to table parts can still give a
+      table that a browser repairs in such a way.
     * Text that a preprocessor or other caller supplies can no longer end a
       kept element such as `title` early from inside a `style` in it.  A `<`
       followed by a form feed stayed in the text, since a space cannot start
       a tag, but the renderer elides the form feed.  Parsed HTML holds no
       form feed by then and was not affected.
-    * An attribute policy that runs out of stack on a value rejects it,
-      instead of letting a `StackOverflowError` out of `sanitize()`.  Java
-      matches a repeated group such as `(?:a|b)*` by recursion, so any use
-      of such a pattern in `matching(...)` could.  The eBay example had one,
-      which failed at about 3,000 characters of `alt` text, and no longer
-      recurses.
+    * An attribute or element policy that runs out of stack rejects the
+      attribute or element, instead of letting a `StackOverflowError` out of
+      `sanitize()`.  Java matches a repeated group such as `(?:a|b)*` by
+      recursion, so any use of such a pattern in `matching(...)` could.  The
+      eBay example had one, which failed at about 3,000 characters of `alt`
+      text, and no longer recurses.
     * `allowAttributes("style").onElements(...)` with neither
       `allowStyling` nor a `matching(...)` policy now vets the CSS against
       `CssSchema.DEFAULT`, as `allowAttributes("style").globally()` does.
