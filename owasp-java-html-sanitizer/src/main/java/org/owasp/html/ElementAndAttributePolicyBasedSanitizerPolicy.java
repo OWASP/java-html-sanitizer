@@ -752,25 +752,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     clearPreparedFormStart();
   }
 
-  public boolean clearFormPointerWithBalancedPair() {
-    if (!outputForeignContent.formElementPointerIsSet()
-        || hasOpenOutputTemplateBelow(openElementStack.size())
-        || !outputFormIsBlockedByTableScope()) {
-      return false;
-    }
-    List<String> noAttrs = new ArrayList<>();
-    // The start is ignored because the pointer is set.  Its matching end tag
-    // clears that pointer without removing the form below the table from the
-    // browser's stack.  Sending both events keeps arbitrary output receivers
-    // balanced, and no new DOM element is created.
-    processOutputStartTag("form", noAttrs, false);
-    out.openTag("form", noAttrs);
-    processOutputEndTag("form");
-    out.closeTag("form");
-    outputForeignContent.clearFormElementPointer();
-    return true;
-  }
-
   public boolean isOutputInForeignContent() {
     return outputForeignContent.isInForeignContent();
   }
@@ -1591,6 +1572,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
             || mode == OpenTagMode.INHERIT_TEXT_GATE
             || (mode == OpenTagMode.REOPENED_TABLE
                 && "table".equals(adjustedElementName))) {
+          closeForeignElementsPoppedByStartTag(adjustedElementName, attrs);
           writeOpenTag(policies, adjustedElementName, attrs);
           if (inheritRetiredSelectTextGate) { skipText = true; }
           if (mode == OpenTagMode.INHERIT_TEXT_GATE
@@ -1684,6 +1666,40 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     }
     if (outermostToClose >= 0) {
       retireOutputSuffixKeepingLogical(outermostToClose - 1);
+    }
+  }
+
+  /**
+   * Closes the SVG or MathML elements that a browser pops at this start tag
+   * if the end tag of one of them, left for later, would act on an HTML
+   * element around them.  A browser reads that end tag under HTML rules.
+   * That of a form clears the pointer to an open HTML form without closing
+   * it, and that of a template closes an open HTML template, after which the
+   * next form end tag does the same.  The HTML form's own end tag would then
+   * be ignored, and the form would take in whatever follows the sanitized
+   * output.
+   */
+  private void closeForeignElementsPoppedByStartTag(
+      String adjustedElementName, List<String> attrs) {
+    HtmlSanitizer.ForeignContentContext templateContext =
+        currentOutputTemplateForeignContent();
+    HtmlSanitizer.ForeignContentContext context = templateContext != null
+        ? templateContext : outputForeignContent;
+    if (!context.isInForeignContent()
+        || (templateContext == null && !context.formElementPointerIsSet())) {
+      return;
+    }
+    int n = emittedOutputEntries.size();
+    int k = n - context.foreignElementsPoppedByStartTag(
+        adjustedElementName, attrs);
+    if (k < 0) { return; }
+    for (int i = k; i < n; ++i) {
+      String poppedName = openElementStack.get(emittedOutputEntries.get(i));
+      if ("form".equals(poppedName)
+          || (templateContext != null && "template".equals(poppedName))) {
+        retireOutputSuffixKeepingLogical(emittedOutputEntries.get(k) - 1);
+        return;
+      }
     }
   }
 

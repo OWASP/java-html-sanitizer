@@ -1,6 +1,17 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
+  * Next release
+    * A form no longer takes in the part of the page that follows the
+      sanitized output.  A form end tag inside a table cell made the output
+      hold an empty `<form></form>` there, and a browser then ignored the end
+      tag of the form around the table: with a policy that allows `form` and
+      table elements, later fields and buttons of the page belonged to the
+      form from the input.  The end tag of an SVG or MathML form, or
+      template, that an HTML start tag had closed did the same.  The output
+      no longer holds the empty form, a form still open when a later one
+      starts is closed before it, and SVG and MathML content holding a form
+      or template is closed before the tag that ends it for a browser.
   * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each

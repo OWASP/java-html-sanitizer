@@ -31,6 +31,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import javax.annotation.Nullable;
 
 import java.io.StringReader;
@@ -3491,23 +3492,161 @@ class HtmlSanitizerTest {
           + "<form id=\"b\"></form>"
           + "<tbody><tr><td>y</td></tr></tbody></table>",
         },
-        {
-          "<form id=a><table></form><form id=b>"
-          + "<tr><td>y</td></tr></table>",
-          "<form id=\"a\"><table><form></form><form id=\"b\"></form>"
-          + "<tbody><tr><td>y</td></tr></tbody></table></form>",
-        },
-        {
-          "<form id=a><table></form></table><div><form id=b>x",
-          "<form id=\"a\"><table><form></form></table><div>"
-          + "<form id=\"b\">x</form></div></form>",
-        },
       };
     for (String[] c : cases) {
       String out = p.sanitize(c[0]);
       assertEquals(c[1], out, c[0]);
       assertEquals(out, p.sanitize(out), c[0]);
       assertEquals(parseAsBrowser(c[0]), parseAsBrowser(out), c[0]);
+    }
+  }
+
+  /**
+   * An input form end tag that table scope keeps from its form clears the
+   * browser's form pointer and leaves the form open.  The output must not do
+   * the same: the form's own end tag would then be ignored, and the form
+   * would take in whatever the page has after the sanitized output.
+   */
+  @Test
+  void testFormDoesNotTakeInWhatFollowsTheOutput() throws Exception {
+    PolicyFactory p = formTablePolicy();
+    String[][] cases = {
+        {
+          "<form id=a><table><tr><td></form></td></tr></table></form>",
+          "<form id=\"a\"><table><tbody><tr><td></td></tr></tbody></table>"
+          + "</form>",
+        },
+        {
+          "<form id=a><table></form><form id=b>"
+          + "<tr><td>y</td></tr></table>",
+          "<form id=\"a\"><table>"
+          + "<tbody><tr><td>y</td></tr></tbody></table></form>",
+        },
+        {
+          "<form id=a><table></form></table><div><form id=b>x",
+          "<form id=\"a\"><table></table><div></div></form>"
+          + "<form id=\"b\">x</form>",
+        },
+        {
+          "<form id=a><table><tr><td></form><form id=b>x</form>y</table>",
+          "<form id=\"a\"><table><tbody><tr><td></td></tr></tbody></table>"
+          + "</form><form id=\"b\">x</form>y",
+        },
+        {
+          "<form id=a><table><caption></form>x</caption></table>",
+          "<form id=\"a\"><table><caption>x</caption></table></form>",
+        },
+        {
+          "<math><mtext><form id=a><table><tr><td></form></td></tr></table>"
+          + "</form></mtext></math>",
+          "<math><mtext><form id=\"a\"><table><tbody><tr><td></td></tr>"
+          + "</tbody></table></form></mtext></math>",
+        },
+        {
+          "<svg><foreignObject><form id=a><table><tr><td></form></table>",
+          "<svg><foreignObject><form id=\"a\"><table><tbody><tr><td></td>"
+          + "</tr></tbody></table></form></foreignObject></svg>",
+        },
+        // The end tag of an SVG or MathML form that an HTML start tag popped
+        // acts on the HTML form around it.
+        {
+          "<svg><foreignObject><form><svg><foreignObject><svg><form><div>"
+          + "</div></form></svg></foreignObject></svg></form>",
+          "<svg><foreignObject><form><svg><foreignObject><svg><form></form>"
+          + "</svg><div></div></foreignObject></svg></form></foreignObject>"
+          + "</svg>",
+        },
+        {
+          "<form><table><tr><td><math><form><b>x",
+          "<form><table><tbody><tr><td><math><form></form></math><b>x</b>"
+          + "</td></tr></tbody></table></form>",
+        },
+        // And that of an SVG template on the HTML template around it, which
+        // exposes the form outside to the next form end tag.
+        {
+          "<form><table><tr><td><template><form><svg><template><div></div>"
+          + "</template></svg></form></template></table></form>",
+          "<form><table><tbody><tr><td><template><form><svg><template>"
+          + "</template></svg><div></div></form></template></td></tr></tbody>"
+          + "</table></form>",
+        },
+    };
+    for (String[] c : cases) {
+      assertRoundTripAndBalanced(p, c[0], c[1]);
+      if (c[1].contains("<template")) {
+        // The test parser clears the form pointer inside a template, which
+        // browsers do not, so only the text above is checked.
+        continue;
+      }
+      assertNothingAfterTheOutputIsTakenIn(c[1], c[0]);
+    }
+  }
+
+  /** Random nestings of forms, tables and foreign content end where they end. */
+  @Test
+  void testRandomFormsDoNotTakeInWhatFollowsTheOutput() throws Exception {
+    PolicyFactory p = formTablePolicy();
+    String[] names = {
+        "form", "form", "form", "table", "caption", "tr", "td", "div", "b",
+        "svg", "g", "foreignObject", "math", "mrow", "mtext",
+    };
+    long seed = Long.getLong("junit.seed", System.currentTimeMillis());
+    Random rnd = new Random(seed);
+    for (int run = 0; run < 20000; ++run) {
+      StringBuilder html = new StringBuilder("<form>");
+      for (int i = 2 + rnd.nextInt(9); --i >= 0;) {
+        html.append(rnd.nextInt(5) < 3 ? "<" : "</")
+            .append(names[rnd.nextInt(names.length)]).append('>');
+      }
+      String input = html.toString();
+      assertNothingAfterTheOutputIsTakenIn(
+          p.sanitize(input), input + " with -Djunit.seed=" + seed);
+    }
+  }
+
+  /** Closing popped SVG forms early stays linear in the input. */
+  @Test
+  void testManyForeignFormsInsideAFormAreLinear() {
+    PolicyFactory p = formTablePolicy();
+    int n = 100000;
+    String[] units = {
+        "<svg><form><div></div></form></svg>",
+        "<svg><form><div>",
+        "<table><tr><td></form><form>",
+        "<foo><svg><form><b>",
+    };
+    for (String unit : units) {
+      String input = "<form>" + repeat(unit, n);
+      String out = assertTimeoutPreemptively(
+          Duration.ofSeconds(20), () -> p.sanitize(input), unit);
+      assertTrue(out.length() <= 4 * input.length(), unit);
+    }
+  }
+
+  private static final Pattern TABLE_IN_FOREIGN_CONTENT_IN_TABLE
+      = Pattern.compile("<table>.*<(?:svg|math)>.*<table>");
+
+  /**
+   * Asserts that an element which a page has after {@code output} is a child
+   * of the page's body and not of anything in the output, whether or not the
+   * page puts the output in an element of its own.
+   */
+  private static void assertNothingAfterTheOutputIsTakenIn(
+      String output, String message) throws Exception {
+    // After a table in an SVG or MathML integration point the test parser
+    // loses track of a cell around the root, which browsers do not, and then
+    // ignores the end tags that follow.
+    if (TABLE_IN_FOREIGN_CONTENT_IN_TABLE.matcher(output).find()) { return; }
+    for (String wrapper : new String[] { "", "div", "span" }) {
+      String open = wrapper.isEmpty() ? "" : "<" + wrapper + ">";
+      String close = wrapper.isEmpty() ? "" : "</" + wrapper + ">";
+      Node fragment = new HtmlDocumentBuilder().parseFragment(
+          new InputSource(new StringReader(
+              open + output + close + "<hr>")), "body");
+      Node last = fragment.getLastChild();
+      assertTrue(
+          last != null && "hr".equals(last.getLocalName()),
+          message + " in <" + wrapper + "> gave " + output);
     }
   }
 
@@ -3877,8 +4016,7 @@ class HtmlSanitizerTest {
         },
         {
           "<form><table></form></table><template><form>x",
-          "<form><table><form></form></table>"
-          + "<table><form></form></table>x</form>",
+          "<form><table></table><table></table>x</form>",
         },
         {
           "<template><form></form><tbody><tr><td>x</td></tr></tbody>",
@@ -4057,12 +4195,11 @@ class HtmlSanitizerTest {
         },
         {
           "<form><table></form></table><div><form>x",
-          "<form><table><form></form></table><form>x</form></form>",
+          "<form><table></table></form><form>x</form>",
         },
         {
           "<form><table></form></table><div><table><form>x",
-          "<form><table><form></form></table>"
-          + "<form><table></table>x</form></form>",
+          "<form><table></table><table></table>x</form>",
         },
         {
           "<form><table><div></form></table>"
@@ -4072,12 +4209,12 @@ class HtmlSanitizerTest {
         },
         {
           "<form><table></form></table><svg><g><div><form>x",
-          "<form><table><form></form></table><svg><g>"
+          "<form><table></table><svg><g>"
           + "<form><form>x</form></form></g></svg></form>",
         },
         {
           "<form><table></form></table><math><mrow><div><form>x",
-          "<form><table><form></form></table><math><mrow>"
+          "<form><table></table><math><mrow>"
           + "<form><form>x</form></form></mrow></math></form>",
         },
         {
@@ -4226,8 +4363,8 @@ class HtmlSanitizerTest {
     String out = p.sanitize(input);
 
     assertEquals(
-        "<form><table><form></form></table>"
-        + "<form>x</form><div><form>y</form></div></form>",
+        "<form><table></table></form>"
+        + "<form>x</form><div><form>y</form></div>",
         out);
     assertEquals(out, p.sanitize(out));
   }
@@ -4384,7 +4521,7 @@ class HtmlSanitizerTest {
         policy);
 
     assertEquals(
-        "<form id=\"a\"><table><form></form><form id=\"b\"></form>"
+        "<form id=\"a\"><table>"
         + "<tbody><tr><td>y</td></tr></tbody></table></form>",
         html.toString());
     assertEquals(counts[0], counts[1]);
@@ -4505,9 +4642,9 @@ class HtmlSanitizerTest {
         p,
         "<form><thead></form><form>;"
         + "<foreignObject></form><form></foreignObject><col>",
-        "<form><table><thead><form></form><form></form></thead></table>;"
-        + "<foreignObject><form></form></foreignObject>"
-        + "<table><colgroup><col /></colgroup></table></form>");
+        "<form><table><thead></thead></table>;"
+        + "<foreignObject></foreignObject></form><form></form>"
+        + "<table><colgroup><col /></colgroup></table>");
   }
 
   /** A policy-produced template cannot leak an implied table from a select. */

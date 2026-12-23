@@ -330,11 +330,6 @@ public final class HtmlChangeReporter<T> {
           && ((FormPointerPolicy) policy).outputFormElementPointerIsSet();
     }
 
-    public boolean clearFormPointerWithBalancedPair() {
-      return policy instanceof FormPointerPolicy
-          && ((FormPointerPolicy) policy).clearFormPointerWithBalancedPair();
-    }
-
     public boolean retireOutputSelectForHtmlStart() {
       return policy instanceof FormPointerPolicy
           && ((FormPointerPolicy) policy)
