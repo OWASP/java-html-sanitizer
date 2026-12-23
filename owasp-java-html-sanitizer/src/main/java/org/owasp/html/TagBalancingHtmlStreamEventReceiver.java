@@ -2405,6 +2405,7 @@ public class TagBalancingHtmlStreamEventReceiver
       int elIndex, boolean resumeFormatting,
       boolean impliedTableEscapesSyntheticSelect, int foreignRootBoundary,
       boolean mayCloseOpenListItem) {
+    int stackDepthAtStart = openElements.size();
     boolean mayOpenAtNestingLimit = true;
     boolean retiredFormattingForImplicitOutputTable = false;
     if (elIndex == HtmlElementTables.TEXT_NODE
@@ -2779,7 +2780,8 @@ public class TagBalancingHtmlStreamEventReceiver
       // Close the container, and with it anything put in front of a table
       // it holds, from the top down.
       closedPreexistingContainer |=
-          container < stackDepthBeforeImpliedElements;
+          container < stackDepthAtStart
+          && container < stackDepthBeforeImpliedElements;
       forgetListOutputContextsFrom(container);
       for (int i = openElements.size(); --i >= container;) {
         int unclosed = openElements.get(i);
@@ -2816,7 +2818,11 @@ public class TagBalancingHtmlStreamEventReceiver
     // Closing a container can uncover a context that needs a different
     // implied path.  For example, after a thead closes for a col, the table
     // below it needs to imply a colgroup.  Re-run preparation from that new
-    // top before resuming formatting elements.
+    // top before resuming formatting elements.  Only a run that
+    // leaves the stack shorter than it found it may start another, so that
+    // the runs end.  A container that this run opened itself, as the item of
+    // a list that has to hold a table, does not count: at the nesting limit
+    // the next run would open and close it again.
     if (closedPreexistingContainer) {
       mayOpenAtNestingLimit &= prepareForContent(
           elIndex, false, impliedTableEscapesSyntheticSelect,

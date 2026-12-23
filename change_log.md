@@ -28,6 +28,10 @@ Most recent at top.
       It used to pass the attribute through as it was, with any property and
       any URL, whatever URL protocols the policy allowed.  To keep a property
       that is not in the default schema, name a schema with `allowStyling`.
+    * A table part inside an element that the policy renames to a list no
+      longer runs the tag balancer out of stack.  With `template` renamed to
+      `ul` and `g` allowed, `<template><g><col>` let a `StackOverflowError`
+      out of `sanitize()`, in every release since 20260921.1.
   * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each

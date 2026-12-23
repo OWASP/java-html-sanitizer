@@ -3651,6 +3651,85 @@ class HtmlSanitizerTest {
   }
 
   /**
+   * A table part in a container that the policy turned into a list can imply
+   * an item which has to close again.  Preparing for the part must not start
+   * over each time, whatever the depth.
+   */
+  @Test
+  void testImpliedElementsInAListFromThePolicyTerminate() {
+    String[][] cases = {
+        // The element renamed to a list, what li is renamed to, the input.
+        { "template", "li", "<template><g><col>" },
+        { "template", "li", "<template><foreignObject><col>" },
+        { "template", "li", "<template><math><h1><col>" },
+        { "a", "li", "<template><a><col>" },
+        { "a", "li", "<noscript><a><col>" },
+        { "noscript", "table", "<noscript><tbody>" },
+        { "noscript", "table", "<noscript><colgroup>" },
+        { "template", "table", "<template><tfoot>" },
+        { "template", "tbody", "<template><tr>" },
+        { "noscript", "tr", "<noscript><td>" },
+        { "tr", "tr", "<td><td>" },
+        { "tr", "tr", "<tr><th>" },
+    };
+    for (String[] c : cases) {
+      for (String list : new String[] { "ul", "ol" }) {
+        for (boolean allowItems : new boolean[] { false, true }) {
+          HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+              .allowElements("g", "foreignObject", "math", "h1")
+              .allowElements((name, attrs) -> list, c[0])
+              .allowWithoutAttributes("a");
+          if (allowItems || !"li".equals(c[1])) {
+            b.allowElements((name, attrs) -> c[1], "li");
+          }
+          PolicyFactory p = b.toFactory();
+          String message = Arrays.toString(c) + " " + list + " " + allowItems;
+          String out = p.sanitize(c[2]);
+          assertTrue(out.length() < 200, message + " gave " + out);
+          if (allowItems || "ol".equals(list)) { continue; }
+          // And again and again, in time linear in the input.
+          String many = repeat(c[2], 20000);
+          String outMany = assertTimeoutPreemptively(
+              Duration.ofSeconds(20), () -> p.sanitize(many), message);
+          assertTrue(outMany.length() < 40 * many.length(), message);
+        }
+      }
+    }
+  }
+
+  /** The same at the nesting limit, where the item may not open at all. */
+  @Test
+  void testImpliedElementsAtTheNestingLimitTerminate() {
+    String[] containers = { "template", "noframes", "noscript", "div" };
+    String[] parts = {
+        "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td",
+        "li", "option", "select", "table",
+    };
+    for (String list : new String[] { "ul", "ol", "select", "table" }) {
+      for (String container : containers) {
+        for (boolean allowItems : new boolean[] { false, true }) {
+          HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+              .allowElements("span")
+              .allowWithoutAttributes("span")
+              .allowElements((name, attrs) -> list, container);
+          if (allowItems) { b.allowElements("li"); }
+          PolicyFactory p = b.toFactory();
+          for (int depth = 252; depth <= 257; ++depth) {
+            for (String part : parts) {
+              String html = repeat("<span>", depth)
+                  + "<" + container + "><" + part + ">x";
+              String out = p.sanitize(html);
+              assertTrue(
+                  out.length() <= 3 * html.length() + 100,
+                  list + " " + container + " " + depth + " " + part);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
    * A form the nesting limit drops is not in the output, so it must not
    * latch the form pointer: the output parser's pointer stays null, and a
    * later form is inserted.  The pointer used to stay set, which silently
