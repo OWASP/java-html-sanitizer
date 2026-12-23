@@ -11,7 +11,34 @@ invariants, compatibility, tests and release restrictions, and
 does not authorize publication, merging, releases, or changes to repository
 controls.
 
+## Choose the review scope
+
+Use the first applicable row. Record the scope and explain skipped stages.
+Astra 6.3 coordinates every scope. For review-only work, skip implementation.
+The scope determines who reviews the change. All repository checks still apply.
+
+| Change | Review plan |
+| --- | --- |
+| Release candidate or changes to parsing, policy, rendering, URL or CSS handling, resource bounds or safe usage | Use the full lineup, even for a small diff. For a release, compare the previous release tag with the final candidate SHA. |
+| Build, dependencies, packaging, CI or release tooling | Have Opus check the implementation and Sol 6.2 check Java 8 and JPMS consumers. Use the full lineup for trust boundary or artifact integrity changes. Include Sonnet for changed user instructions. |
+| Tests or internal refactoring with unchanged contracts | Use Astra 6.3 and Sol 6.2. Escalate to the full lineup if the evidence cannot establish equivalence. |
+| Editorial corrections only | Use Astra 6.3 and Sonnet. Check links and quoted commands. |
+
 ## Lineup
+
+This maintainer profile uses the following account assignments. They describe
+the intended routing for this workflow. Provider availability can vary.
+
+| Program | Models |
+| --- | --- |
+| OpenAI Daybreak Blue | Astra 6 and Sol 6.1 only |
+| Anthropic CVP | Opus 5.6, Sonnet 5.6 and Mythos 5.2 |
+| OpenAI standard | Astra 6.3 and Sol 6.2 |
+
+Record the maintainer-reported program separately from the requested CLI
+setting and any program confirmed by the provider. If a tool returns only
+a model ID, mark program confirmation as unreported.
+
 
 Use these exact model IDs and CLI routes. This is the repository's selected
 lineup, not a request to discover the latest models. Start with the local
@@ -49,8 +76,9 @@ explicitly permits independent model reviews in parallel. Use the installed
 subagent cannot select a Claude model. Do not recursively launch this lineup
 from each reviewer.
 
-For implementation, run Astra's build and Opus's second build sequentially,
-then freeze the revision for independent reviews. Use an isolated branch/checkout
+Run selected builds in order, then freeze the revision for independent
+reviews. For a release candidate, both builders inspect the frozen revision
+without editing it. Restart candidate validation after any change. Use an isolated branch/checkout
 when the user's working tree has unrelated changes. Build agents may edit only
 their assigned checkout under the session's existing permissions and repository
 controls. Never bypass approval or sandbox controls for either CLI. The commands
@@ -362,6 +390,13 @@ For documentation-only changes, verify claims against code and AGENTS.md, check
 links and run `git diff --check`; explain when runtime tests were unnecessary.
 
 ## Decide and deliver
+
+Record the scope, base and final SHA, packet digest, reviewers, program
+evidence and coverage gaps. For each affected contract, compare expected
+behavior with observed results and link the relevant test or artifact.
+For example, a Java 8 consumer result and a JPMS consumer result establish
+different packaging guarantees. Record unresolved questions and the
+maintainer decision separately from model recommendations.
 
 - Keep one topic per branch/PR, follow the README contribution process, and
   preserve the SPDX header on new files. Record user-visible changes under
