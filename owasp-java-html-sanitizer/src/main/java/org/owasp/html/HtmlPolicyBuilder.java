@@ -1267,8 +1267,10 @@ public class HtmlPolicyBuilder {
      * The values come from the input, so the pattern has to cope with long and
      * hostile ones.  Java matches a repeated group such as {@code (?:a|b)*}
      * by recursion, and runs out of stack on a value of a few thousand
-     * characters; the value is then rejected.  Prefer a character class, or a
-     * possessive quantifier such as {@code (?:a|b)*+}, which does not recurse.
+     * characters, fewer on a small thread stack; the value is then rejected.
+     * Prefer a character class.  A possessive quantifier such as
+     * {@code (?:a|b)*+} does not recurse either, but gives nothing back to
+     * what follows it in the pattern.
      */
     public AttributeBuilder matching(Pattern pattern) {
       // These value policies are lambdas rather than anonymous classes on
@@ -1278,17 +1280,8 @@ public class HtmlPolicyBuilder {
       // the whole builder and its intermediate maps reachable.  A lambda that
       // uses only its parameters and locals captures nothing else.
       return matching(
-          (elementName, attributeName, value) -> {
-            try {
-              return pattern.matcher(value).matches() ? value : null;
-            } catch (StackOverflowError ex) {
-              // The matcher recurses for each repetition of a group, so the
-              // length of the value decides the depth.  What the pattern did
-              // not match is not allowed.  The matcher is used only here, so
-              // nothing is left half done.
-              return null;
-            }
-          });
+          (elementName, attributeName, value) ->
+              pattern.matcher(value).matches() ? value : null);
     }
 
     /**
@@ -1374,9 +1367,14 @@ public class HtmlPolicyBuilder {
      * attributes' values based on previous calls to {@code matching(...)}.
      * <p>
      * A {@code style} attribute is vetted against the schema given to
-     * {@link HtmlPolicyBuilder#allowStyling(CssSchema)}.  Without one, it is
-     * vetted by the {@code matching(...)} policies alone, and if there are
-     * none, against {@link CssSchema#DEFAULT}.
+     * {@link HtmlPolicyBuilder#allowStyling(CssSchema)}, which also allows
+     * {@code style} on every element.  Without one, it is vetted by the
+     * {@code matching(...)} policies alone, and if there are none, or only
+     * {@link AttributePolicy#IDENTITY_ATTRIBUTE_POLICY}, against
+     * {@link CssSchema#DEFAULT}.  To use another schema on these elements
+     * only, pass {@link CssSchema#toAttributePolicy} to {@code matching}.
+     * {@link PolicyFactory#and} intersects the default with the schema of the
+     * other factory, as it does any two schemas.
      */
     @SuppressWarnings("synthetic-access")
     public HtmlPolicyBuilder onElements(String... elementNames) {

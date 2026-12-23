@@ -169,6 +169,11 @@ public final class PolicyFactory
    * {@link HtmlPolicyBuilder#allowOnlyRelativeUrls} instead supplies an
    * explicit empty allowlist that continues to reject absolute URLs after
    * composition.  See {@link HtmlPolicyBuilder#allowUrlProtocols}.
+   * <p>
+   * A {@code style} attribute that a builder allowed without a schema or a
+   * {@code matching(...)} policy counts as allowed under
+   * {@link CssSchema#DEFAULT}, so only the properties that are also in the
+   * other factory's schema are kept.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder

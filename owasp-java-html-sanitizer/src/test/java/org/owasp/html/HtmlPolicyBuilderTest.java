@@ -50,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.owasp.shim.Java8Shim.j8;
 
@@ -1828,6 +1829,62 @@ class HtmlPolicyBuilderTest {
         p.sanitize("<span class=\"" + new String(longValue) + "\">x</span>"));
   }
 
+  /** However the author's policy comes to recurse, the value is rejected. */
+  @Test
+  void testAttributePolicyThatRunsOutOfStackRejectsTheValue() {
+    Pattern recursive = Pattern.compile("(?:[a-z]|-|_| )*");
+    char[] chars = new char[1 << 20];
+    Arrays.fill(chars, 'a');
+    String longValue = new String(chars);
+    AttributePolicy matcher = (elementName, attributeName, value) ->
+        recursive.matcher(value).matches() ? value : null;
+
+    PolicyFactory[] titles = {
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("title").matching(recursive.asPredicate())
+            .onElements("div").toFactory(),
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("title").matching(matcher)
+            .onElements("div").toFactory(),
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("title").matching(matcher)
+            .globally().toFactory(),
+    };
+    for (PolicyFactory p : titles) {
+      assertEquals(
+          "<div title=\"ab\">x</div>",
+          p.sanitize("<div title=\"ab\">x</div>"));
+      List<String> discarded = new ArrayList<>();
+      assertEquals(
+          "<div>x</div><div title=\"b\">y</div>",
+          p.sanitize(
+              "<div title=\"" + longValue + "\">x</div>"
+              + "<div title=\"b\">y</div>",
+              new HtmlChangeListener<List<String>>() {
+                public void discardedTag(List<String> out, String name) {
+                  out.add("<" + name + ">");
+                }
+
+                public void discardedAttributes(
+                    List<String> out, String tagName, String... names) {
+                  out.add(tagName + " " + String.join(" ", names));
+                }
+              },
+              discarded));
+      assertEquals(Arrays.asList("div title"), discarded);
+    }
+
+    PolicyFactory urls = new HtmlPolicyBuilder()
+        .allowElements("div")
+        .allowAttributes("style").onElements("div")
+        .allowUrlsInStyles(matcher)
+        .toFactory();
+    assertEquals(
+        "<div>x</div>",
+        urls.sanitize(
+            "<div style=\"background-image:url(" + longValue + ")\">x</div>"));
+  }
+
   /**
    * The renderer elides a form feed, so a {@code <} before one, in the text
    * of an element written as it is, must not wait for a name to follow it.
@@ -1863,6 +1920,7 @@ class HtmlPolicyBuilderTest {
         String out = sb.toString();
         String message = Arrays.toString(chunks) + " gave " + out;
         assertFalse(out.contains("<img"), message);
+        assertTrue(out.endsWith("</style></title>"), message);
         assertEquals(
             out.lastIndexOf("</title"), out.indexOf("</title"), message);
       }

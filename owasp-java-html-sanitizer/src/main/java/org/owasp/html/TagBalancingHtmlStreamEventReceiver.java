@@ -1338,6 +1338,7 @@ public class TagBalancingHtmlStreamEventReceiver
             if (usesForeignContentRules) {
               stackForeignFormWithoutOutput(startSerial);
             }
+            reportDroppedStartTag(canonElementName);
             return;
           }
         }
@@ -4655,8 +4656,7 @@ public class TagBalancingHtmlStreamEventReceiver
               // open after the browser has popped it.  Its explicit end tag
               // closes that lexical form but, under HTML rules, clears the
               // older form pointer without popping the descendants of the
-              // older form.  The output closes the foreign form before the
-              // breakout and keeps its pointer, as below.
+              // older form.  The output keeps its pointer, as below.
               boolean outputFormOwnsPointer =
                   sentToUnderlying.get(pointerTarget)
                   && outputElements.get(pointerTarget) == FORM_TAG

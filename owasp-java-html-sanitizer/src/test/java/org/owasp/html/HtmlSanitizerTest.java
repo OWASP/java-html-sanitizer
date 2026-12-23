@@ -36,6 +36,7 @@ import javax.annotation.Nullable;
 
 import java.io.StringReader;
 import java.util.Collections;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import nu.validator.htmlparser.dom.HtmlDocumentBuilder;
@@ -3548,26 +3549,33 @@ class HtmlSanitizerTest {
           + "</tr></tbody></table></form></foreignObject></svg>",
         },
         // The end tag of an SVG or MathML form that an HTML start tag popped
-        // acts on the HTML form around it.
+        // acts on the HTML form around it, so that form is dropped.
         {
           "<svg><foreignObject><form><svg><foreignObject><svg><form><div>"
           + "</div></form></svg></foreignObject></svg></form>",
-          "<svg><foreignObject><form><svg><foreignObject><svg><form></form>"
-          + "</svg><div></div></foreignObject></svg></form></foreignObject>"
-          + "</svg>",
+          "<svg><foreignObject><form><svg><foreignObject><svg><div></div>"
+          + "</svg></foreignObject></svg></form></foreignObject></svg>",
         },
         {
           "<form><table><tr><td><math><form><b>x",
-          "<form><table><tbody><tr><td><math><form></form></math><b>x</b>"
-          + "</td></tr></tbody></table></form>",
+          "<form><table><tbody><tr><td><math><b>x</b></math></td></tr>"
+          + "</tbody></table></form>",
         },
         // And that of an SVG template on the HTML template around it, which
         // exposes the form outside to the next form end tag.
         {
           "<form><table><tr><td><template><form><svg><template><div></div>"
           + "</template></svg></form></template></table></form>",
-          "<form><table><tbody><tr><td><template><form><svg><template>"
-          + "</template></svg><div></div></form></template></td></tr></tbody>"
+          "<form><table><tbody><tr><td><template><form><svg><div></div>"
+          + "</svg></form></template></td></tr></tbody></table></form>",
+        },
+        // The start tag need not pop the form itself: here the late end tag
+        // of the inner svg closes the outer one, with the form in it.
+        {
+          "<form><table><tr><td><svg><form><foreignObject><svg><div>x</div>"
+          + "</svg></foreignObject></form></svg></td></tr></table></form>",
+          "<form><table><tbody><tr><td><svg><foreignObject><svg>"
+          + "<div>x</div></svg></foreignObject></svg></td></tr></tbody>"
           + "</table></form>",
         },
     };
@@ -3604,7 +3612,7 @@ class HtmlSanitizerTest {
     }
   }
 
-  /** Closing popped SVG forms early stays linear in the input. */
+  /** Dropping SVG forms inside an HTML form stays linear in the input. */
   @Test
   void testManyForeignFormsInsideAFormAreLinear() {
     PolicyFactory p = formTablePolicy();
@@ -3623,8 +3631,36 @@ class HtmlSanitizerTest {
     }
   }
 
-  private static final Pattern TABLE_IN_FOREIGN_CONTENT_IN_TABLE
-      = Pattern.compile("<table>.*<(?:svg|math)>.*<table>");
+  private static final Pattern TAG = Pattern.compile("<(/?)([a-zA-Z0-9]+)");
+
+  /** Whether a table is open around an svg or math that has a table in it. */
+  private static boolean hasTableInForeignContentInTable(String balanced) {
+    List<String> open = new ArrayList<>();
+    Matcher m = TAG.matcher(balanced);
+    while (m.find()) {
+      String name = m.group(2);
+      if (!m.group(1).isEmpty()) {
+        open.remove(open.size() - 1);
+        continue;
+      }
+      if ("table".equals(name)) {
+        int root = Math.max(open.lastIndexOf("svg"), open.lastIndexOf("math"));
+        int table = open.indexOf("table");
+        if (table >= 0 && table < root) { return true; }
+      }
+      open.add(name);
+    }
+    return false;
+  }
+
+  @Test
+  void testTableInForeignContentInTableIsNested() {
+    assertTrue(hasTableInForeignContentInTable(
+        "<table><tr><td><svg><desc><table></table></desc></svg></td></tr>"
+        + "</table>"));
+    assertFalse(hasTableInForeignContentInTable(
+        "<form><table></table><svg></svg><table></table></form>"));
+  }
 
   /**
    * Asserts that an element which a page has after {@code output} is a child
@@ -3636,7 +3672,7 @@ class HtmlSanitizerTest {
     // After a table in an SVG or MathML integration point the test parser
     // loses track of a cell around the root, which browsers do not, and then
     // ignores the end tags that follow.
-    if (TABLE_IN_FOREIGN_CONTENT_IN_TABLE.matcher(output).find()) { return; }
+    if (hasTableInForeignContentInTable(output)) { return; }
     for (String wrapper : new String[] { "", "div", "span" }) {
       String open = wrapper.isEmpty() ? "" : "<" + wrapper + ">";
       String close = wrapper.isEmpty() ? "" : "</" + wrapper + ">";
@@ -3721,6 +3757,12 @@ class HtmlSanitizerTest {
               String out = p.sanitize(html);
               assertTrue(
                   out.length() <= 3 * html.length() + 100,
+                  list + " " + container + " " + depth + " " + part);
+              // The content of a noframes or noscript that cannot open goes
+              // with it.
+              boolean dropped = depth >= 256 && container.startsWith("no");
+              assertEquals(
+                  !dropped, out.contains("x"),
                   list + " " + container + " " + depth + " " + part);
             }
           }
@@ -4288,23 +4330,19 @@ class HtmlSanitizerTest {
         },
         {
           "<form><table></form></table><svg><g><div><form>x",
-          "<form><table></table><svg><g>"
-          + "<form><form>x</form></form></g></svg></form>",
+          "<form><table></table><svg><g>x</g></svg></form>",
         },
         {
           "<form><table></form></table><math><mrow><div><form>x",
-          "<form><table></table><math><mrow>"
-          + "<form><form>x</form></form></mrow></math></form>",
+          "<form><table></table><math><mrow>x</mrow></math></form>",
         },
         {
           "<form><table><div></form></table><svg><g><div><form>x",
-          "<form><table></table><svg><g>"
-          + "<form><form>x</form></form></g></svg></form>",
+          "<form><table></table><svg><g>x</g></svg></form>",
         },
         {
           "<form><table><div></form></table><math><mrow><div><form>x",
-          "<form><table></table><math><mrow>"
-          + "<form><form>x</form></form></mrow></math></form>",
+          "<form><table></table><math><mrow>x</mrow></math></form>",
         },
     };
     for (String[] c : cases) {
@@ -4352,7 +4390,7 @@ class HtmlSanitizerTest {
     }
   }
 
-  /** A pointer-reset pair requires a table in the policy's output scope. */
+  /** A form ends at its end tag where the policy drops the table in it. */
   @Test
   void testFormPointerResetRequiresEmittedTable() {
     PolicyFactory droppedTable = new HtmlPolicyBuilder()
@@ -4560,9 +4598,9 @@ class HtmlSanitizerTest {
         events);
   }
 
-  /** The synthetic pointer reset is balanced through the reporter wrapper. */
+  /** Ending a form inside its table is balanced through the reporter. */
   @Test
-  void testTableFormPointerResetEventsAreBalanced() {
+  void testFormEndedInsideItsTableGivesBalancedEvents() {
     StringBuilder html = new StringBuilder();
     final int[] counts = new int[2];
     HtmlStreamEventReceiver renderer = HtmlStreamRenderer.create(

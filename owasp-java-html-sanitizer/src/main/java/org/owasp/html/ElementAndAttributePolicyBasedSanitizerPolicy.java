@@ -938,7 +938,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * <p>
    * Text arrives in chunks whose boundaries fall anywhere, so each chunk has
    * to be safe on its own.  A {@code <} with no {@code >} after it in the
-   * chunk therefore goes, unless HTML whitespace follows it: a later chunk
+   * chunk therefore goes, unless HTML whitespace that the renderer keeps
+   * follows it: a later chunk
    * could otherwise complete it into an end tag, or into a start tag that
    * the element's own end tag then closes for a browser already reading
    * markup, whereas no browser state starts a tag at {@code <} followed by
@@ -1556,13 +1557,14 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           }
           return;
         }
-        if (mode == OpenTagMode.NORMAL
-            && outputFormStartWouldBeIgnored(adjustedElementName, attrs)) {
-          // An element policy can introduce a form where the input parser has
-          // no form start to ignore.  Do not serialize a start/end pair that a
-          // browser would instead interpret as an ignored start followed by an
-          // end that clears the existing pointer.
+        if (modeEmitsOutput(mode)
+            && endTagCouldExposeOpenForm(adjustedElementName, attrs)) {
           deferOpenTag(elementName);
+          if (mode == OpenTagMode.EMIT_SUPPRESS_SUBTREE
+              && !HtmlTextEscapingMode.isVoidElement(elementName)) {
+            suppressOutputAndContent = true;
+            skipText = true;
+          }
           return;
         }
         if (mode == OpenTagMode.REOPENED_TABLE
@@ -1578,7 +1580,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
             || mode == OpenTagMode.INHERIT_TEXT_GATE
             || (mode == OpenTagMode.REOPENED_TABLE
                 && "table".equals(adjustedElementName))) {
-          closeForeignElementsPoppedByStartTag(adjustedElementName, attrs);
           writeOpenTag(policies, adjustedElementName, attrs);
           if (inheritRetiredSelectTextGate) { skipText = true; }
           if (mode == OpenTagMode.INHERIT_TEXT_GATE
@@ -1675,40 +1676,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     }
   }
 
-  /**
-   * Closes the SVG or MathML elements that a browser pops at this start tag
-   * if the end tag of one of them, left for later, would act on an HTML
-   * element around them.  A browser reads that end tag under HTML rules.
-   * That of a form clears the pointer to an open HTML form without closing
-   * it, and that of a template closes an open HTML template, after which the
-   * next form end tag does the same.  The HTML form's own end tag would then
-   * be ignored, and the form would take in whatever follows the sanitized
-   * output.
-   */
-  private void closeForeignElementsPoppedByStartTag(
-      String adjustedElementName, List<String> attrs) {
-    HtmlSanitizer.ForeignContentContext templateContext =
-        currentOutputTemplateForeignContent();
-    HtmlSanitizer.ForeignContentContext context = templateContext != null
-        ? templateContext : outputForeignContent;
-    if (!context.isInForeignContent()
-        || (templateContext == null && !context.formElementPointerIsSet())) {
-      return;
-    }
-    int n = emittedOutputEntries.size();
-    int k = n - context.foreignElementsPoppedByStartTag(
-        adjustedElementName, attrs);
-    if (k < 0) { return; }
-    for (int i = k; i < n; ++i) {
-      String poppedName = openElementStack.get(emittedOutputEntries.get(i));
-      if ("form".equals(poppedName)
-          || (templateContext != null && "template".equals(poppedName))) {
-        retireOutputSuffixKeepingLogical(emittedOutputEntries.get(k) - 1);
-        return;
-      }
-    }
-  }
-
   /** Whether an HTML element bounds the scope in which a paragraph can end. */
   private static boolean isButtonScopeBoundary(@Nullable String name) {
     return "applet".equals(name)
@@ -1758,14 +1725,54 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         : suppressOutputAndContent;
   }
 
-  /** Whether the browser would ignore this policy-produced form start. */
-  private boolean outputFormStartWouldBeIgnored(
+  /**
+   * Whether the end tag of this form or template could reach a browser where
+   * it clears the pointer to an HTML form that stays open.  That form's own
+   * end tag is then ignored, and it takes in whatever follows the sanitized
+   * output.  Such an element is dropped and its content kept.
+   * <p>
+   * While the pointer is set a browser ignores another HTML form start, but
+   * not its end tag.  An SVG or MathML form is no better: an HTML start tag,
+   * or a stray end tag after one, can make a browser leave the foreign
+   * content while the output still has it open, and the browser then reads
+   * the end tag under HTML rules.  That of an SVG or MathML template closes
+   * an HTML template in the same way, which exposes a form outside it to the
+   * next form end tag.
+   */
+  private boolean endTagCouldExposeOpenForm(
       String adjustedElementName, List<String> attrs) {
-    return "form".equals(adjustedElementName)
-        && outputForeignContent.formElementPointerIsSet()
-        && !outputForeignContent.startTagUsesForeignContentRules(
-            adjustedElementName, attrs)
-        && !hasOpenOutputTemplateBelow(openElementStack.size());
+    boolean isForm = "form".equals(adjustedElementName);
+    if (!isForm && !"template".equals(adjustedElementName)) { return false; }
+    if (!hasOpenOutputTemplateBelow(openElementStack.size())) {
+      return isForm && outputForeignContent.formElementPointerIsSet();
+    }
+    // Inside an HTML template there is no form pointer.
+    HtmlSanitizer.ForeignContentContext templateContext =
+        currentOutputTemplateForeignContent();
+    if (templateContext != null
+        && templateContext.startTagUsesForeignContentRules(
+            adjustedElementName, attrs)) {
+      return true;
+    }
+    // With an svg or math open and the context unknown, as in a template that
+    // an element policy made of another element, the template around this
+    // element may be SVG or MathML in the browser, and so may a template
+    // here.  A form is then not shielded from the ones around it.
+    return (templateContext == null || templateContext.isUnknown())
+        && hasOpenOutputElement("svg", "math")
+        && (!isForm || outputForeignContent.formElementPointerIsSet()
+            || hasOpenOutputElement("form", "form"));
+  }
+
+  /** Whether an emitted element of either name is open in the output. */
+  private boolean hasOpenOutputElement(String name, String otherName) {
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      String openName = openElementStack.get(emittedOutputEntries.get(k));
+      if (name.equals(openName) || otherName.equals(openName)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private void clearPreparedFormStart() {
@@ -1848,9 +1855,17 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         String value = read.next();
         AttributePolicy attrPolicy
             = policies.attrPolicies.get(name);
-        String adjustedValue = attrPolicy != null
-            ? attrPolicy.apply(elementName, name, value)
-            : null;
+        String adjustedValue;
+        try {
+          adjustedValue = attrPolicy != null
+              ? attrPolicy.apply(elementName, name, value)
+              : null;
+        } catch (StackOverflowError ex) {
+          // A policy of the author's can recurse for each character of the
+          // value, as java.util.regex does for each repetition of a group.
+          // What a policy did not allow is not allowed.
+          adjustedValue = null;
+        }
         if (adjustedValue == null) {
           reportDiscardedAttribute(name, value);
         } else {
@@ -2121,22 +2136,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       if (!outputElementInForeignContent.get(i / 2)
           && "template".equals(openElementStack.get(i))) {
         return true;
-      }
-    }
-    return false;
-  }
-
-  /** Whether an emitted table keeps the output pointer's form out of scope. */
-  private boolean outputFormIsBlockedByTableScope() {
-    boolean sawTable = false;
-    for (int k = emittedOutputEntries.size(); --k >= 0;) {
-      int i = emittedOutputEntries.get(k);
-      if (outputElementInForeignContent.get(i / 2)) { continue; }
-      String adjustedElementName = openElementStack.get(i);
-      if ("table".equals(adjustedElementName)) {
-        sawTable = true;
-      } else if ("form".equals(adjustedElementName)) {
-        return sawTable;
       }
     }
     return false;

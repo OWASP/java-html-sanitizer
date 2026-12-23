@@ -714,6 +714,55 @@ class HtmlChangeReporterTest {
     assertEquals("<form> ", result.log);
   }
 
+  /** So is one ignored because the output still has the earlier form open. */
+  @Test
+  void testFormStartIgnoredInTheTableOfAnEndedFormIsReported() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("form", "table", "tbody", "tr", "td")
+        .allowAttributes("id").onElements("form")
+        .toFactory();
+    Result result = sanitizeVerbose(
+        policy,
+        "<form id=a><table></form><form id=b><tr><td>y</td></tr></table>");
+    assertEquals(
+        "<form id=\"a\"><table><tbody><tr><td>y</td></tr></tbody></table>"
+        + "</form>",
+        result.html);
+    assertEquals("<form> ", result.log);
+
+    Result kept = sanitizeVerbose(
+        policy, "<form id=a>x</form><form id=b>y</form>");
+    assertEquals("<form id=\"a\">x</form><form id=\"b\">y</form>", kept.html);
+    assertEquals("", kept.log);
+  }
+
+  /** And one inside a form that the policy made of another element. */
+  @Test
+  void testFormStartIgnoredInTheTableOfARenamedFormIsReported() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements((name, attrs) -> "form", "div")
+        .allowElements("form", "table")
+        .toFactory();
+    Result result = sanitizeVerbose(policy, "<div><table><form>x");
+
+    assertEquals("<form><table></table>x</form>", result.html);
+    assertEquals("<form> ", result.log);
+  }
+
+  /** And an SVG form dropped because an HTML form is open around it. */
+  @Test
+  void testSvgFormDroppedInsideAFormIsReported() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("form", "svg", "g")
+        .allowTextIn("form", "svg", "g")
+        .toFactory();
+    Result result = sanitizeVerbose(
+        policy, "<form><svg><form><g>x</g></form></svg></form>");
+
+    assertEquals("<form><svg><g>x</g></svg></form>", result.html);
+    assertEquals("<form> ", result.log);
+  }
+
   /**
    * The reported container is the literal name emitted by an element policy.
    */

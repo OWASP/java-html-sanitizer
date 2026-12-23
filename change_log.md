@@ -3,31 +3,40 @@
 Most recent at top.
   * Next release
     * A form no longer takes in the part of the page that follows the
-      sanitized output.  A form end tag inside a table cell made the output
-      hold an empty `<form></form>` there, and a browser then ignored the end
-      tag of the form around the table: with a policy that allows `form` and
-      table elements, later fields and buttons of the page belonged to the
-      form from the input.  The end tag of an SVG or MathML form, or
-      template, that an HTML start tag had closed did the same.  The output
-      no longer holds the empty form, a form still open when a later one
-      starts is closed before it, and SVG and MathML content holding a form
-      or template is closed before the tag that ends it for a browser.
+      sanitized output.  A form end tag, or a second form, inside a table in
+      a form made the output hold an empty `<form></form>` there, and a
+      browser then ignored the end tag of the form around the table: with a
+      policy that allows `form` and table elements, later fields and buttons
+      of the page belonged to the form from the input.  The end tag of an
+      SVG or MathML form inside an HTML form, or of an SVG or MathML form or
+      template inside an HTML template, could do the same.
+    * To that end the output no longer holds the empty form.  A form still
+      open when a later one starts is closed before it, with any table in
+      it, so a table in which one form ends and another starts can come out
+      as two.  A later form directly inside such a table, outside its cells,
+      or made by renaming another element, is dropped, and a change listener
+      is told.  SVG and MathML forms and templates in the places above are
+      dropped and their content is kept.
     * Text that a preprocessor or other caller supplies can no longer end a
       kept element such as `title` early from inside a `style` in it.  A `<`
       followed by a form feed stayed in the text, since a space cannot start
       a tag, but the renderer elides the form feed.  Parsed HTML holds no
       form feed by then and was not affected.
-    * `matching(Pattern)` rejects a value on which the pattern runs out of
-      stack, instead of letting a `StackOverflowError` out of `sanitize()`.
-      Java matches a repeated group such as `(?:a|b)*` by recursion.  The
-      eBay example had such a pattern, which failed at about 3,000
-      characters of `alt` text, and no longer recurses.
+    * An attribute policy that runs out of stack on a value rejects it,
+      instead of letting a `StackOverflowError` out of `sanitize()`.  Java
+      matches a repeated group such as `(?:a|b)*` by recursion, so any use
+      of such a pattern in `matching(...)` could.  The eBay example had one,
+      which failed at about 3,000 characters of `alt` text, and no longer
+      recurses.
     * `allowAttributes("style").onElements(...)` with neither
       `allowStyling` nor a `matching(...)` policy now vets the CSS against
       `CssSchema.DEFAULT`, as `allowAttributes("style").globally()` does.
       It used to pass the attribute through as it was, with any property and
       any URL, whatever URL protocols the policy allowed.  To keep a property
-      that is not in the default schema, name a schema with `allowStyling`.
+      that is not in the default schema, pass `schema.toAttributePolicy()` to
+      `matching`, or name a schema with `allowStyling`, which allows `style`
+      on every element.  `PolicyFactory.and` intersects this default with the
+      schema of the other factory.
     * A table part inside an element that the policy renames to a list no
       longer runs the tag balancer out of stack.  With `template` renamed to
       `ul` and `g` allowed, `<template><g><col>` let a `StackOverflowError`
