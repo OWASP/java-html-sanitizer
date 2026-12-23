@@ -10,27 +10,31 @@ Most recent at top.
       of the page belonged to the form from the input.  The end tag of an
       SVG or MathML form inside an HTML form, or of an SVG or MathML form or
       template inside an HTML template, could do the same.
-    * To that end the output no longer holds that empty form, except in a
-      `template`, where it does no harm.  A form still open when a later
-      one starts is closed before it, with any table in it, so a table in
-      which one form ends and another starts can come out as two.  A later
-      form directly inside such a table, outside its cells, or made by
-      renaming another element, is dropped, and a change listener is told.
-      SVG and MathML forms and templates that could do so are dropped and
-      their content is kept.
+    * To that end a table in a form of the output no longer holds an empty
+      form, except in a `template`, where it does no harm.  A form still
+      open when a later one starts is closed before it, with any table in
+      it, so a table in which one form ends and another starts can come out
+      as two.  A later form directly inside such a table, outside its
+      cells, or made by renaming another element, is dropped, and a change
+      listener is told.  SVG and MathML forms and templates that could do
+      so are dropped and their content is kept.
     * A link or other formatting element, in the output or around it in the
       page, is no longer wrapped around what follows the sanitized output.
       With a policy that allows `object`, `applet` or `marquee`, and table
-      elements, a browser could close the `object` without its end tag, which
-      hides the formatting element from its own.
-    * To that end no table element or `template` is added inside an `object`,
-      `applet` or `marquee` once tables may not nest in a browser as they do
-      in the output, and neither is one that would first bring that about.
-      The content is treated as part of the `object`.  This is so after a
-      `template`, after a table part in SVG or MathML with no table between,
-      and after one that the policy leaves outside a table, directly in a
-      cell, caption, `object`, `applet` or `marquee`, or, for a table,
-      directly in another table.  Tables in an `object` are otherwise kept.
+      elements, a browser could close such an element of the output without
+      its end tag, which hides the formatting element from its own.
+    * To that end no table element or `template` is added inside an
+      `object`, `applet` or `marquee` once tables may not nest in a browser
+      as they do in the output, and neither is one that would first bring
+      that about.  This holds for the rest of the input after a `template`,
+      also a closed one; after a table part other than `table` in SVG or
+      MathML with no table between; and after one that the policy leaves in
+      no table, or directly in a cell, caption, `object`, `applet` or
+      `marquee`, or, for a `table`, in another table but in no cell or
+      caption of it.  What is in such a table then counts as content of the
+      `object`: the text of its cells runs together, and is kept only if
+      the policy allows text in the `object`.  Tables in an `object` are
+      otherwise kept.
     * Text that a preprocessor or other caller supplies can no longer end a
       kept element such as `title` early from inside a `style` in it.  A `<`
       followed by a form feed stayed in the text, since a space cannot start

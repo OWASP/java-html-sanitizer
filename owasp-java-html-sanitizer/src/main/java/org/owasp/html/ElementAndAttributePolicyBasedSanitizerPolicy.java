@@ -1796,7 +1796,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * formatting elements, which only their own end tag takes off.  A marker
    * left behind hides the formatting elements before it from their end tags,
    * so that a link or a bold, in the output or around it in the page, is
-   * reconstructed around whatever follows.
+   * reconstructed around whatever follows.  This is about one in the output,
+   * not one that the page may have around the output.
    * <p>
    * Only a table part, or the end tag of a template, pops one of them, and
    * none does while tables nest in a browser as they do in the output.  Once

@@ -3776,11 +3776,12 @@ class HtmlSanitizerTest {
           a + "<object><template>x</template><table><td>y",
           a + "<object>x" + cell + "y" + endCell + "</object></a>",
         },
-        // The page may have a link around the output, so it takes none in it.
+        // After a template, also a closed one, no table goes in an object.
         {
-          "<template></template><table><td><object><table><td>x",
-          "<template></template>" + cell + "<object>x</object>" + endCell,
+          "<template></template><table><td><object><table><td>x<td>y",
+          "<template></template>" + cell + "<object>xy</object>" + endCell,
         },
+        // The page may have a link around the output, so it takes none in it.
         {
           "<table><td><object><svg><td><p></p></td></svg>",
           cell + "<object><svg><p></p></svg></object>" + endCell,
@@ -3822,6 +3823,16 @@ class HtmlSanitizerTest {
     for (String[] c : tableCases) {
       assertEquals(c[1], tables.sanitize(c[0]), c[0]);
     }
+
+    // The text of a dropped cell is subject to the rule for the object.
+    PolicyFactory noText = new HtmlPolicyBuilder()
+        .allowElements("object", "p", "table", "tbody", "td", "template", "tr")
+        .disallowTextIn("object")
+        .toFactory();
+    assertEquals(
+        "<template></template><object><p>y</p></object>",
+        noText.sanitize(
+            "<template></template><object><table><td>x<td><p>y</p>"));
 
     // A policy that makes math of a row group leaves a cell in no HTML table.
     PolicyFactory renamed = new HtmlPolicyBuilder()
