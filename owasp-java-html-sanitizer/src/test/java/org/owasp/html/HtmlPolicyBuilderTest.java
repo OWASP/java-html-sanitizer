@@ -1708,14 +1708,14 @@ class HtmlPolicyBuilderTest {
         .allowAttributes("style").onElements("div");
 
     PolicyFactory allowPolicy = sharedPolicyBuilder.toFactory();
-    assertEquals("<div style=\"display:node\">Some Text</div>",
-        allowPolicy.sanitize("<div style=\"display:node\">Some Text</div>"));
+    assertEquals("<div style=\"color:red\">Some Text</div>",
+        allowPolicy.sanitize("<div style=\"color:red\">Some Text</div>"));
 
     PolicyFactory disallowTextPolicy =
         sharedPolicyBuilder.disallowTextIn("div").toFactory();
-    assertEquals("<div style=\"display:node\"></div>",
+    assertEquals("<div style=\"color:red\"></div>",
         disallowTextPolicy.sanitize(
-            "<div style=\"display:node\">Some Text</div>"));
+            "<div style=\"color:red\">Some Text</div>"));
   }
 
   @Test
@@ -1726,15 +1726,87 @@ class HtmlPolicyBuilderTest {
 
     PolicyFactory allowPolicy = sharedPolicyBuilder.toFactory();
     assertEquals(
-        "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>",
+        "<p style=\"color:red\">Some</p><div style=\"color:red\">Text</div>",
             allowPolicy.sanitize(
-                "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>"));
+                "<p style=\"color:red\">Some</p><div style=\"color:red\">Text</div>"));
 
     PolicyFactory disallowTextPolicy =
         sharedPolicyBuilder.disallowAttributes("style").onElements("p").toFactory();
-    assertEquals("<p>Some</p><div style=\"display:node\">Text</div>",
+    assertEquals("<p>Some</p><div style=\"color:red\">Text</div>",
         disallowTextPolicy.sanitize(
-            "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>"));
+            "<p style=\"color:red\">Some</p><div style=\"color:red\">Text</div>"));
+  }
+
+  /**
+   * A style attribute allowed on some elements is vetted like one allowed
+   * globally when neither a schema nor a policy of the author's vets it.
+   */
+  @Test
+  void testStyleOnElementsWithoutASchemaIsVetted() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("div", "p")
+        .allowAttributes("style").onElements("div")
+        .allowOnlyRelativeUrls()
+        .toFactory();
+    String[][] cases = {
+        { "color:red", " style=\"color:red\"" },
+        { "position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999",
+          " style=\"width:100%;height:100%\"" },
+        { "background:url(https://attacker.example/x)", "" },
+        { "background-image:url(/local.png)", "" },
+        { "display:none", "" },
+        { "behavior:url(x.htc);-moz-binding:url(x.xml#x)", "" },
+        { "width:expression(alert(1))", "" },
+        { "}</style><script>alert(1)</script>", "" },
+    };
+    for (String[] c : cases) {
+      assertEquals(
+          "<div" + c[1] + ">x</div><p>y</p>",
+          p.sanitize("<div style=\"" + c[0] + "\">x</div>"
+                     + "<p style=\"" + c[0] + "\">y</p>"),
+          c[0]);
+    }
+  }
+
+  /** A schema or policy the author names is used in place of the default. */
+  @Test
+  void testStyleOnElementsKeepsTheAuthorsOwnVetting() {
+    String html = "<div style=\"display:none;color:red\">x</div>";
+    CssSchema display = CssSchema.withProperties(Arrays.asList("display"));
+    assertEquals(
+        "<div style=\"display:none\">x</div>",
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style").onElements("div")
+            .allowStyling(display).toFactory().sanitize(html));
+    assertEquals(
+        "<div style=\"display:none\">x</div>",
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style").matching(display.toAttributePolicy())
+            .onElements("div").toFactory().sanitize(html));
+    assertEquals(
+        html,
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style")
+            .matching(Pattern.compile("display:none;color:red"))
+            .onElements("div").toFactory().sanitize(html));
+  }
+
+  /** URLs in a style with no schema still need allowUrlsInStyles. */
+  @Test
+  void testStyleOnElementsWithoutASchemaVetsUrls() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("div")
+        .allowAttributes("style").onElements("div")
+        .allowUrlsInStyles(AttributePolicy.IDENTITY_ATTRIBUTE_POLICY)
+        .allowUrlProtocols("https")
+        .toFactory();
+    assertEquals(
+        "<div style=\"background-image:url(&#39;https://example.com/i&#39;)\">"
+        + "x</div><div>y</div>",
+        p.sanitize(
+            "<div style=\"background-image:url(https://example.com/i)\">x</div>"
+            + "<div style=\"background-image:url(javascript:alert%281%29)\">y"
+            + "</div>"));
   }
 
   /** A pattern that runs out of stack on a long value rejects the value. */

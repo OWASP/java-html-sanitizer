@@ -858,12 +858,7 @@ public class HtmlPolicyBuilder {
         if (intermediates.cssSchema == null) {
           return null;
         }
-        return new StylingPolicy(
-            intermediates.cssSchema,
-            new StylingPolicy.UrlPolicyRewriter(
-                AttributePolicy.Util.join(
-                    intermediates.styleUrlPolicy,
-                    intermediates.urlAttributePolicy)));
+        return stylingPolicy(intermediates.cssSchema, intermediates);
       }
 
     });
@@ -930,6 +925,17 @@ public class HtmlPolicyBuilder {
       builder.put(presentationAttributeName, presentationGuard);
     }
     ATTRIBUTE_GUARDS = Collections.unmodifiableMap(builder);
+  }
+
+  /** Vets CSS against the schema and its URLs as the builder was told to. */
+  private static StylingPolicy stylingPolicy(
+      CssSchema schema, AttributeGuardIntermediates intermediates) {
+    return new StylingPolicy(
+        schema,
+        new StylingPolicy.UrlPolicyRewriter(
+            AttributePolicy.Util.join(
+                intermediates.styleUrlPolicy,
+                intermediates.urlAttributePolicy)));
   }
 
   /**
@@ -1110,6 +1116,16 @@ public class HtmlPolicyBuilder {
           if (guardMaker != null) {
             e.setValue(AttributePolicy.Util.join(
                 guardMaker.makeGuard(intermediates), e.getValue()));
+          }
+          // A style that no schema and no policy of the author's vets gets
+          // the default schema, as allowAttributes("style").globally() does.
+          // Decided here and not in onElements(...), so that a later
+          // allowStyling(schema) is not widened, or narrowed, by the default.
+          if (intermediates.cssSchema == null
+              && "style".equals(Strings.toLowerCase(attributeName))
+              && AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(
+                  e.getValue())) {
+            e.setValue(stylingPolicy(CssSchema.DEFAULT, intermediates));
           }
         }
       }
@@ -1356,6 +1372,11 @@ public class HtmlPolicyBuilder {
     /**
      * Allows the named attributes on the given elements but filters the
      * attributes' values based on previous calls to {@code matching(...)}.
+     * <p>
+     * A {@code style} attribute is vetted against the schema given to
+     * {@link HtmlPolicyBuilder#allowStyling(CssSchema)}.  Without one, it is
+     * vetted by the {@code matching(...)} policies alone, and if there are
+     * none, against {@link CssSchema#DEFAULT}.
      */
     @SuppressWarnings("synthetic-access")
     public HtmlPolicyBuilder onElements(String... elementNames) {

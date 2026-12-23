@@ -22,6 +22,12 @@ Most recent at top.
       Java matches a repeated group such as `(?:a|b)*` by recursion.  The
       eBay example had such a pattern, which failed at about 3,000
       characters of `alt` text, and no longer recurses.
+    * `allowAttributes("style").onElements(...)` with neither
+      `allowStyling` nor a `matching(...)` policy now vets the CSS against
+      `CssSchema.DEFAULT`, as `allowAttributes("style").globally()` does.
+      It used to pass the attribute through as it was, with any property and
+      any URL, whatever URL protocols the policy allowed.  To keep a property
+      that is not in the default schema, name a schema with `allowStyling`.
   * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each
