@@ -288,8 +288,16 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private transient boolean skippedLastTagAsAttributeless;
 
+  /**
+   * Whether the output holds something that can make a browser close a table
+   * cell or a table that the output still has open: a template, or a misplaced
+   * table part, such as one in an svg in a cell.
+   */
+  private transient boolean tablesMayNotNest;
+
   public void openDocument() {
     skipText = false;
+    tablesMayNotNest = false;
     inKeptLiteralElement = false;
     suppressOutputAndContent = false;
     inKeptCdataElement = false;
@@ -1557,7 +1565,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           }
           return;
         }
-        if (modeEmitsOutput(mode)
+        if ((modeEmitsOutput(mode) || mode == OpenTagMode.REOPENED_TABLE)
             && (endTagCouldExposeOpenForm(adjustedElementName, attrs)
                 || couldLeaveFormattingMarker(adjustedElementName))) {
           deferOpenTag(elementName);
@@ -1790,45 +1798,55 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * so that a link or a bold in the output is reconstructed around whatever
    * follows the output.
    * <p>
-   * A table part pops them where there is no table between, which takes a
-   * policy that renames elements, or a template: a table part in it switches
-   * it to a table mode, in which the next one pops what is open.  A table
-   * start tag pops them only where they are in a table but in no cell or
-   * caption of it.
-   * <p>
-   * The end tag of an SVG or MathML table part pops them too, when a browser
-   * has left the foreign content by then and closes the HTML cell, caption
-   * or row around them, so such a part is judged as an HTML one is.  It can
-   * also have closed a cell that the output still has open, so a cell counts
-   * only while the output context is sure of it.
+   * Only a table part, or the end tag of a template, pops one of them.  Where
+   * it is sure that tables nest in a browser as they do in the output, none
+   * does.  Otherwise the output holds no table part or template inside an
+   * object, applet or marquee that is in a formatting element.  That does not
+   * depend on what else a browser has open.
    */
   private boolean couldLeaveFormattingMarker(String adjustedElementName) {
-    if (putsMarkerOnFormattingList(adjustedElementName)) {
-      HtmlSanitizer.ForeignContentContext templateContext =
-          currentOutputTemplateForeignContent();
-      return hasOpenOutputTemplateBelow(openElementStack.size())
-          && (templateContext == null || templateContext.isUnknown());
+    boolean isTablePart = isHtmlTablePart(adjustedElementName);
+    boolean isTemplate = "template".equalsIgnoreCase(adjustedElementName);
+    if (!isTablePart && !isTemplate) { return false; }
+    if (!tablesMayNotNest) {
+      tablesMayNotNest = isTemplate
+          || isMisplacedTablePart(adjustedElementName);
+      if (!tablesMayNotNest) { return false; }
     }
-    if (!isHtmlTablePart(adjustedElementName)) { return false; }
-    boolean isTable = "table".equals(adjustedElementName);
     boolean sawMarker = false;
     for (int k = emittedOutputEntries.size(); --k >= 0;) {
-      int i = emittedOutputEntries.get(k);
-      if (outputElementInForeignContent.get(i / 2)) { continue; }
-      String openName = openElementStack.get(i);
+      String openName = openElementStack.get(emittedOutputEntries.get(k));
       if (putsMarkerOnFormattingList(openName)) {
-        if (!isTable) { return true; }
         sawMarker = true;
-      } else if ("template".equals(openName)) {
-        return false;
-      } else if ("caption".equals(openName)
-          || "td".equals(openName) || "th".equals(openName)) {
-        return sawMarker && !outputForeignContent.isInKnownOpenCell();
-      } else if (isHtmlTablePart(openName)) {
-        return sawMarker;
+      } else if (sawMarker
+                 && HtmlSanitizer.FORMATTING_ELEMENT_NAMES.contains(openName)) {
+        return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Whether a browser would close what is around this table part, or ignore
+   * it: a table in a table but in no cell or caption of it, or another part
+   * with no table between it and a cell, caption, object, applet or marquee.
+   * The balancer supplies what is missing, so this takes a policy that drops
+   * or renames elements, or SVG or MathML.  A cell in an svg is not an HTML
+   * one, but its end tag is read as one if the browser has left the svg.
+   */
+  private boolean isMisplacedTablePart(String adjustedElementName) {
+    boolean isTable = "table".equalsIgnoreCase(adjustedElementName);
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      String openName = openElementStack.get(emittedOutputEntries.get(k));
+      if (isHtmlTablePart(openName)) {
+        boolean inCell = "td".equalsIgnoreCase(openName)
+            || "th".equalsIgnoreCase(openName)
+            || "caption".equalsIgnoreCase(openName);
+        return isTable != inCell;
+      }
+      if (!isTable && putsMarkerOnFormattingList(openName)) { return true; }
+    }
+    return !isTable;
   }
 
   /** Whether a formatting element is open in the output. */

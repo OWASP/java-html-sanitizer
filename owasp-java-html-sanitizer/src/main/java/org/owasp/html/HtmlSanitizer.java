@@ -890,12 +890,6 @@ public final class HtmlSanitizer {
       return size != 0 ? untrackedTables.get(size - 1) : null;
     }
 
-    /** Whether the innermost table is known to have a cell or caption open. */
-    boolean isInKnownOpenCell() {
-      UntrackedTable table = currentUntrackedTable();
-      return !unknown && table != null && table.cellName != null;
-    }
-
     /** Derives the HTML insertion mode from the innermost untracked table. */
     private void syncInsertionMode() {
       UntrackedTable table = currentUntrackedTable();

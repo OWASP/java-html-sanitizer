@@ -3619,21 +3619,21 @@ class HtmlSanitizerTest {
           p,
           "<template><colgroup></colgroup><a href=\"https://e.com/\"><object>"
           + "<colgroup></colgroup></object></a></template>",
-          "<template><colgroup></colgroup><a href=\"https://e.com/\"><table>"
-          + "<colgroup></colgroup></table></a></template>",
+          "<template><colgroup></colgroup><a href=\"https://e.com/\"><object>"
+          + "</object></a></template>",
         },
         {
           p,
           "<form><b><template><caption></caption><b><marquee><table><caption>"
           + "</caption></table></marquee></b></template></b></form>",
-          "<form><b><template><caption></caption><b><table><caption>"
-          + "</caption></table></b></template></b></form>",
+          "<form><b><template><caption></caption><b><marquee></marquee></b>"
+          + "</template></b></form>",
         },
         {
           noTable,
           "<form><template><b><template><caption><object><tr></template>"
           + "</template>",
-          "<form><template><b><template><caption><tr></tr></caption>"
+          "<form><template><b><template><caption><object></object></caption>"
           + "</template></b></template></form>",
         },
         {
@@ -3675,9 +3675,9 @@ class HtmlSanitizerTest {
   void testForeignEndTagsDoNotStrandAFormattingMarkerOrAForm() {
     PolicyFactory p = new HtmlPolicyBuilder()
         .allowElements(
-            "a", "applet", "caption", "col", "colgroup", "form", "i",
-            "marquee", "math", "object", "p", "svg", "table", "tbody", "td",
-            "template", "tr")
+            "a", "applet", "caption", "col", "colgroup", "desc", "form", "i",
+            "marquee", "math", "noframes", "object", "p", "svg", "table",
+            "tbody", "td", "template", "tr")
         .allowTextIn("object", "svg", "td")
         .allowAttributes("href").onElements("a")
         .allowStandardUrlProtocols()
@@ -3685,6 +3685,7 @@ class HtmlSanitizerTest {
     String a = "<a href=\"https://e.com/\">";
     String cell = "<table><tbody><tr><td>";
     String endCell = "</td></tr></tbody></table>";
+    String svgCell = "<svg><td><p></p></td></svg>";
     String[][] cases = {
         // The template closes early, and two nested forms follow it there.
         {
@@ -3695,10 +3696,27 @@ class HtmlSanitizerTest {
         },
         // The end tag of an SVG cell closed the cell that the table is in.
         {
-          "<table><td><table><td><svg><td><p></p></td></svg>" + a
-          + "<object><table>",
-          cell + cell + "<svg><td><p></p></td></svg>" + a
-          + "<object></object></a>" + endCell + endCell,
+          "<table><td><table><td>" + svgCell + a + "<object><table>",
+          cell + cell + svgCell + a + "<object></object></a>" + endCell
+          + endCell,
+        },
+        {
+          "<table><td>" + a + "<marquee><table><td>" + svgCell + "<table>",
+          cell + a + "<marquee>" + cell + "<svg><p></p></svg>" + endCell
+          + "</marquee></a>" + endCell,
+        },
+        // The text pushed out of the table does not bring the table back.
+        {
+          a + "<table><td>" + svgCell + "<object><table>x<tr>",
+          a + cell + svgCell + "<object>x</object>" + endCell + "</a>",
+        },
+        // A browser reads the table in the noframes as text.
+        {
+          "<table><td>" + a + "<table><td>" + svgCell
+          + "<noframes><table></table></noframes><object><object><table>",
+          cell + a + cell + svgCell
+          + "<noframes><table></table></noframes>"
+          + "<object><object></object></object>" + endCell + "</a>" + endCell,
         },
         // So did a col, in what the output has as a MathML template.
         {
@@ -3714,11 +3732,6 @@ class HtmlSanitizerTest {
           + "</a>" + endCell,
         },
         {
-          "<table><td>" + a + "<table><td><object><svg><tr><table>",
-          cell + a + cell + "<object><svg><table></table></svg></object>"
-          + endCell + "</a>" + endCell,
-        },
-        {
           a + "<table><caption><marquee><svg><caption><p>",
           a + "<table><caption><marquee><svg><p></p></svg></marquee>"
           + "</caption></table></a>",
@@ -3728,19 +3741,71 @@ class HtmlSanitizerTest {
           a + cell + "<applet><math><p></p></math></applet>" + endCell
           + "</a>",
         },
+        {
+          "<template></template>" + a
+          + "<table><caption><marquee><svg><template><caption><p>",
+          "<template></template>" + a
+          + "<table><caption><marquee><svg><p></p></svg></marquee></caption>"
+          + "</table></a>",
+        },
+        {
+          "<svg><desc>" + a + "<table><td><marquee><svg><template><p></p><col>",
+          "<svg><desc>" + a + cell + "<marquee><svg><p></p></svg></marquee>"
+          + endCell + "</a></desc></svg>",
+        },
         // An SVG cell with no object around it stays.
         {
           "<svg><td>x</td></svg>",
           "<svg><td>x</td></svg>",
         },
-        // As does a table in an object in a cell.
+        // As does a table in an object in a cell, also in a link where
+        // nothing before it puts the nesting in doubt.
         {
-          "<table><td><object><table><td>x",
-          cell + "<object>" + cell + "x" + endCell + "</object>" + endCell,
+          "<template></template><table><td><object><table><td>x",
+          "<template></template>" + cell + "<object>" + cell + "x" + endCell
+          + "</object>" + endCell,
+        },
+        {
+          "<svg><p></p></svg><table><td>" + a + "<object><table><td>x",
+          "<svg><p></p></svg>" + cell + a + "<object>" + cell + "x" + endCell
+          + "</object></a>" + endCell,
+        },
+        // And an object in a template, with its text.
+        {
+          "<template><p></p></template><template><marquee></marquee>"
+          + "<object>x</object></template>",
+          "<template><p></p></template><template><marquee></marquee>"
+          + "<object>x</object></template>",
         },
     };
     for (String[] c : cases) {
       assertEquals(c[1], p.sanitize(c[0]), c[0]);
+    }
+
+    // A policy that drops the template leaves the col in the cell, so one
+    // that allows no more than links, a marquee and tables is enough.
+    PolicyFactory tables = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "caption", "col", "marquee", "table", "tbody", "td", "tr")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    String[][] tableCases = {
+        {
+          a + "<table><td><marquee><template><col></template>",
+          a + cell + "<marquee></marquee>" + endCell + "</a>",
+        },
+        {
+          "<table><td><template><col></template>" + a + "<marquee><table>",
+          cell + "<col />" + a + "<marquee></marquee></a>" + endCell,
+        },
+        {
+          a + "<marquee><table><td>x",
+          a + "<marquee>" + cell + "x" + endCell + "</marquee></a>",
+        },
+    };
+    for (String[] c : tableCases) {
+      assertEquals(c[1], tables.sanitize(c[0]), c[0]);
     }
   }
 
@@ -3762,8 +3827,15 @@ class HtmlSanitizerTest {
         "<template><col><b><object><col>",
         "<svg><template><p></template></svg>",
         "<foo><object><tr>",
+        "<svg><td></td></svg>",
+        "<template></template>",
     };
-    for (String prefix : new String[] { "", "<template><col><svg><b>" }) {
+    String[] prefixes = {
+        "", "<template><col><svg><b>",
+        // As many open elements as the output may have.
+        "<b><template></template>" + repeat("<p><object>", 120),
+    };
+    for (String prefix : prefixes) {
       for (String unit : units) {
         String input = prefix + repeat(unit, n);
         String out = assertTimeoutPreemptively(
