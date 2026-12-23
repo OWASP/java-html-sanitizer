@@ -3702,8 +3702,8 @@ class HtmlSanitizerTest {
         },
         {
           "<table><td>" + a + "<marquee><table><td>" + svgCell + "<table>",
-          cell + a + "<marquee>" + cell + "<svg><p></p></svg>" + endCell
-          + "</marquee></a>" + endCell,
+          cell + a + "<marquee>" + cell + "<svg><p></p></svg><table></table>"
+          + endCell + "</marquee></a>" + endCell,
         },
         // The text pushed out of the table does not bring the table back.
         {
@@ -3732,6 +3732,11 @@ class HtmlSanitizerTest {
           + "</a>" + endCell,
         },
         {
+          "<table><td>" + a + "<table><td><object><svg><tr><table>",
+          cell + a + cell + "<object><svg><table></table></svg></object>"
+          + endCell + "</a>" + endCell,
+        },
+        {
           a + "<table><caption><marquee><svg><caption><p>",
           a + "<table><caption><marquee><svg><p></p></svg></marquee>"
           + "</caption></table></a>",
@@ -3750,25 +3755,35 @@ class HtmlSanitizerTest {
         },
         {
           "<svg><desc>" + a + "<table><td><marquee><svg><template><p></p><col>",
-          "<svg><desc>" + a + cell + "<marquee><svg><p></p></svg></marquee>"
-          + endCell + "</a></desc></svg>",
+          "<svg><desc>" + a + cell + "<marquee><svg><p></p><table><colgroup>"
+          + "<col /></colgroup></table></svg></marquee>" + endCell
+          + "</a></desc></svg>",
         },
         // An SVG cell with no object around it stays.
         {
           "<svg><td>x</td></svg>",
           "<svg><td>x</td></svg>",
         },
-        // As does a table in an object in a cell, also in a link where
-        // nothing before it puts the nesting in doubt.
-        {
-          "<template></template><table><td><object><table><td>x",
-          "<template></template>" + cell + "<object>" + cell + "x" + endCell
-          + "</object>" + endCell,
-        },
+        // As does a table in an object in a link, where nothing before it
+        // puts the nesting in doubt.
         {
           "<svg><p></p></svg><table><td>" + a + "<object><table><td>x",
           "<svg><p></p></svg>" + cell + a + "<object>" + cell + "x" + endCell
           + "</object></a>" + endCell,
+        },
+        // Something that was dropped puts nothing in doubt.
+        {
+          a + "<object><template>x</template><table><td>y",
+          a + "<object>x" + cell + "y" + endCell + "</object></a>",
+        },
+        // The page may have a link around the output, so it takes none in it.
+        {
+          "<template></template><table><td><object><table><td>x",
+          "<template></template>" + cell + "<object>x</object>" + endCell,
+        },
+        {
+          "<table><td><object><svg><td><p></p></td></svg>",
+          cell + "<object><svg><p></p></svg></object>" + endCell,
         },
         // And an object in a template, with its text.
         {
@@ -3807,6 +3822,23 @@ class HtmlSanitizerTest {
     for (String[] c : tableCases) {
       assertEquals(c[1], tables.sanitize(c[0]), c[0]);
     }
+
+    // A policy that makes math of a row group leaves a cell in no HTML table.
+    PolicyFactory renamed = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "caption", "desc", "marquee", "object", "svg", "table", "td",
+            "tr")
+        .allowElements((name, attrs) -> "math", "tbody")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    assertEquals(
+        "<object>" + a + "<table><caption><svg><desc><marquee><table><math>"
+        + "</math></table><table></table></marquee></desc></svg></caption>"
+        + "</table></a></object>",
+        renamed.sanitize(
+            "<object>" + a + "<caption><svg><desc><marquee><table><td>"
+            + "<table>"));
   }
 
   /** The checks for a stranded marker stay linear in the input. */

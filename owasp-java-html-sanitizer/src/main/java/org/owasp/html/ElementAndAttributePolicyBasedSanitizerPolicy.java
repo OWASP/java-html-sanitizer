@@ -1795,41 +1795,37 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * marquee without its end tag.  These put a marker on the browser's list of
    * formatting elements, which only their own end tag takes off.  A marker
    * left behind hides the formatting elements before it from their end tags,
-   * so that a link or a bold in the output is reconstructed around whatever
-   * follows the output.
+   * so that a link or a bold, in the output or around it in the page, is
+   * reconstructed around whatever follows.
    * <p>
-   * Only a table part, or the end tag of a template, pops one of them.  Where
-   * it is sure that tables nest in a browser as they do in the output, none
-   * does.  Otherwise the output holds no table part or template inside an
-   * object, applet or marquee that is in a formatting element.  That does not
-   * depend on what else a browser has open.
+   * Only a table part, or the end tag of a template, pops one of them, and
+   * none does while tables nest in a browser as they do in the output.  Once
+   * that is in doubt, no table part or template is added inside an object,
+   * applet or marquee, whatever else a browser may have open.
    */
   private boolean couldLeaveFormattingMarker(String adjustedElementName) {
-    boolean isTablePart = isHtmlTablePart(adjustedElementName);
     boolean isTemplate = "template".equalsIgnoreCase(adjustedElementName);
-    if (!isTablePart && !isTemplate) { return false; }
-    if (!tablesMayNotNest) {
-      tablesMayNotNest = isTemplate
-          || isMisplacedTablePart(adjustedElementName);
-      if (!tablesMayNotNest) { return false; }
+    if (!isTemplate && !isHtmlTablePart(adjustedElementName)) { return false; }
+    if (!tablesMayNotNest && !isTemplate
+        && !isMisplacedTablePart(adjustedElementName)) {
+      return false;
     }
-    boolean sawMarker = false;
     for (int k = emittedOutputEntries.size(); --k >= 0;) {
-      String openName = openElementStack.get(emittedOutputEntries.get(k));
-      if (putsMarkerOnFormattingList(openName)) {
-        sawMarker = true;
-      } else if (sawMarker
-                 && HtmlSanitizer.FORMATTING_ELEMENT_NAMES.contains(openName)) {
+      if (putsMarkerOnFormattingList(
+              openElementStack.get(emittedOutputEntries.get(k)))) {
         return true;
       }
     }
+    // This one is kept, so from here on it can close what is around it.
+    tablesMayNotNest = true;
     return false;
   }
 
   /**
-   * Whether a browser would close what is around this table part, or ignore
+   * Whether a browser could close what is around this table part, or ignore
    * it: a table in a table but in no cell or caption of it, or another part
-   * with no table between it and a cell, caption, object, applet or marquee.
+   * in no table at all, or with no table between it and a cell, caption,
+   * object, applet, marquee, svg or math.
    * The balancer supplies what is missing, so this takes a policy that drops
    * or renames elements, or SVG or MathML.  A cell in an svg is not an HTML
    * one, but its end tag is read as one if the browser has left the svg.
@@ -1844,7 +1840,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
             || "caption".equalsIgnoreCase(openName);
         return isTable != inCell;
       }
-      if (!isTable && putsMarkerOnFormattingList(openName)) { return true; }
+      if (!isTable
+          && (putsMarkerOnFormattingList(openName)
+              || "svg".equals(openName) || "math".equals(openName))) {
+        return true;
+      }
     }
     return !isTable;
   }
