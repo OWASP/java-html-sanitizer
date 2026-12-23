@@ -1559,7 +1559,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         }
         if (modeEmitsOutput(mode)
             && (endTagCouldExposeOpenForm(adjustedElementName, attrs)
-                || couldLeaveFormattingMarker(adjustedElementName, attrs))) {
+                || couldLeaveFormattingMarker(adjustedElementName))) {
           deferOpenTag(elementName);
           if (mode == OpenTagMode.EMIT_SUPPRESS_SUBTREE
               && !HtmlTextEscapingMode.isVoidElement(elementName)) {
@@ -1760,12 +1760,26 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // element may be SVG or MathML in the browser, and so may a template
     // here.  A form is then not shielded from the ones around it, and the end
     // tag of a template can close the wrong one, which also strands a
-    // formatting element open around both.
+    // formatting element open around both.  Where that svg or math is in the
+    // innermost template, the end tag can close this template early, and what
+    // comes later in it, such as two nested forms, is then outside it.
     return (templateContext == null || templateContext.isUnknown())
         && hasOpenOutputElement("svg", "math")
         && (outputForeignContent.formElementPointerIsSet()
             || hasOpenOutputElement("form", "form")
-            || (!isForm && hasOpenOutputFormatting()));
+            || (!isForm
+                && (hasOpenOutputFormatting()
+                    || hasForeignRootInInnermostTemplate())));
+  }
+
+  /** Whether an svg or math is open inside the innermost open template. */
+  private boolean hasForeignRootInInnermostTemplate() {
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      String openName = openElementStack.get(emittedOutputEntries.get(k));
+      if ("template".equals(openName)) { return false; }
+      if ("svg".equals(openName) || "math".equals(openName)) { return true; }
+    }
+    return false;
   }
 
   /**
@@ -1781,20 +1795,21 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * it to a table mode, in which the next one pops what is open.  A table
    * start tag pops them only where they are in a table but in no cell or
    * caption of it.
+   * <p>
+   * The end tag of an SVG or MathML table part pops them too, when a browser
+   * has left the foreign content by then and closes the HTML cell, caption
+   * or row around them, so such a part is judged as an HTML one is.  It can
+   * also have closed a cell that the output still has open, so a cell counts
+   * only while the output context is sure of it.
    */
-  private boolean couldLeaveFormattingMarker(
-      String adjustedElementName, List<String> attrs) {
-    HtmlSanitizer.ForeignContentContext templateContext =
-        currentOutputTemplateForeignContent();
+  private boolean couldLeaveFormattingMarker(String adjustedElementName) {
     if (putsMarkerOnFormattingList(adjustedElementName)) {
+      HtmlSanitizer.ForeignContentContext templateContext =
+          currentOutputTemplateForeignContent();
       return hasOpenOutputTemplateBelow(openElementStack.size())
           && (templateContext == null || templateContext.isUnknown());
     }
-    if (!isHtmlTablePart(adjustedElementName)
-        || (templateContext != null ? templateContext : outputForeignContent)
-            .startTagUsesForeignContentRules(adjustedElementName, attrs)) {
-      return false;
-    }
+    if (!isHtmlTablePart(adjustedElementName)) { return false; }
     boolean isTable = "table".equals(adjustedElementName);
     boolean sawMarker = false;
     for (int k = emittedOutputEntries.size(); --k >= 0;) {
@@ -1804,9 +1819,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       if (putsMarkerOnFormattingList(openName)) {
         if (!isTable) { return true; }
         sawMarker = true;
-      } else if ("template".equals(openName) || "caption".equals(openName)
-          || "td".equals(openName) || "th".equals(openName)) {
+      } else if ("template".equals(openName)) {
         return false;
+      } else if ("caption".equals(openName)
+          || "td".equals(openName) || "th".equals(openName)) {
+        return sawMarker && !outputForeignContent.isInKnownOpenCell();
       } else if (isHtmlTablePart(openName)) {
         return sawMarker;
       }

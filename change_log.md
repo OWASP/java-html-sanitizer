@@ -17,15 +17,23 @@ Most recent at top.
       or made by renaming another element, is dropped, and a change listener
       is told.  SVG and MathML forms and templates in the places above are
       dropped and their content is kept.
-    * A link or other formatting element in a `template` is no longer
-      wrapped around the part of the page that follows the sanitized output.
-      With a policy that allows `template`, a formatting element, `object`,
-      `applet` or `marquee`, and table parts, a browser could leave the
-      `object` without its end tag, which hides the formatting element from
-      its own.  An `object`, `applet` or `marquee` in a `template` after a
-      table part, and a table part directly in one of them, are dropped.  A
-      policy that renames other elements to table parts can still give a
-      table that a browser repairs in such a way.
+    * A link or other formatting element is no longer wrapped around the
+      part of the page that follows the sanitized output.  With a policy that
+      allows a formatting element, `object`, `applet` or `marquee`, table
+      elements, and either `template` or `svg` or `math`, a browser could
+      close the `object` without its end tag, which hides the formatting
+      element from its own.
+    * To that end some elements are dropped and their content is kept, except
+      that the text of a dropped `object` goes with it.  An `object`,
+      `applet` or `marquee` is dropped in a `template` that has a table part
+      before it, that follows another `template`, or that the policy made of
+      another element.  A table part in one of the three, with no `table`
+      between, is dropped, also an SVG or MathML one.  So is a `table` in one
+      of the three in a table cell, once a `template` or misnested SVG or
+      MathML before it leaves unclear whether a browser still has that cell
+      open.  A policy that renames other elements to table parts can still
+      give a table that a browser repairs so that a formatting element wraps
+      what follows.
     * Text that a preprocessor or other caller supplies can no longer end a
       kept element such as `title` early from inside a `style` in it.  A `<`
       followed by a form feed stayed in the text, since a space cannot start

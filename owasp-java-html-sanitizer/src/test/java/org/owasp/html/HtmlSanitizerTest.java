@@ -3667,6 +3667,112 @@ class HtmlSanitizerTest {
     }
   }
 
+  /**
+   * An SVG or MathML end tag that a browser reads under HTML rules can close
+   * the HTML cell or template around it, with what is open in there.
+   */
+  @Test
+  void testForeignEndTagsDoNotStrandAFormattingMarkerOrAForm() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "applet", "caption", "col", "colgroup", "form", "i",
+            "marquee", "math", "object", "p", "svg", "table", "tbody", "td",
+            "template", "tr")
+        .allowTextIn("object", "svg", "td")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    String a = "<a href=\"https://e.com/\">";
+    String cell = "<table><tbody><tr><td>";
+    String endCell = "</td></tr></tbody></table>";
+    String[][] cases = {
+        // The template closes early, and two nested forms follow it there.
+        {
+          "<template><colgroup></colgroup><svg><template><p></template></svg>"
+          + "<form><table><td><form>",
+          "<template><colgroup></colgroup><svg><p></p></svg><form>" + cell
+          + "<form></form>" + endCell + "</form></template>",
+        },
+        // The end tag of an SVG cell closed the cell that the table is in.
+        {
+          "<table><td><table><td><svg><td><p></p></td></svg>" + a
+          + "<object><table>",
+          cell + cell + "<svg><td><p></p></td></svg>" + a
+          + "<object></object></a>" + endCell + endCell,
+        },
+        // So did a col, in what the output has as a MathML template.
+        {
+          "<table><td><table><td><math><template><i></i><col>" + a
+          + "<object><table>",
+          cell + cell + "<math><template><i></i><col />" + a
+          + "<object></object></a></template></math>" + endCell + endCell,
+        },
+        // Such an end tag pops the object between the two cells.
+        {
+          "<table><td>" + a + "<table><td><object><svg><td><p>",
+          cell + a + cell + "<object><svg><p></p></svg></object>" + endCell
+          + "</a>" + endCell,
+        },
+        {
+          "<table><td>" + a + "<table><td><object><svg><tr><table>",
+          cell + a + cell + "<object><svg><table></table></svg></object>"
+          + endCell + "</a>" + endCell,
+        },
+        {
+          a + "<table><caption><marquee><svg><caption><p>",
+          a + "<table><caption><marquee><svg><p></p></svg></marquee>"
+          + "</caption></table></a>",
+        },
+        {
+          a + "<table><td><applet><math><tr><p>",
+          a + cell + "<applet><math><p></p></math></applet>" + endCell
+          + "</a>",
+        },
+        // An SVG cell with no object around it stays.
+        {
+          "<svg><td>x</td></svg>",
+          "<svg><td>x</td></svg>",
+        },
+        // As does a table in an object in a cell.
+        {
+          "<table><td><object><table><td>x",
+          cell + "<object>" + cell + "x" + endCell + "</object>" + endCell,
+        },
+    };
+    for (String[] c : cases) {
+      assertEquals(c[1], p.sanitize(c[0]), c[0]);
+    }
+  }
+
+  /** The checks for a stranded marker stay linear in the input. */
+  @Test
+  void testManyTablePartsAroundMarkersAreLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "b", "caption", "col", "object", "p", "svg", "table",
+            "tbody", "td", "template", "tr")
+        .allowWithoutAttributes("a")
+        .toFactory();
+    int n = 100000;
+    String[] units = {
+        "<object>",
+        "<table><td><object>",
+        "<object><svg><td>",
+        "<object><svg><td><p></p></td></svg></object>",
+        "<template><col><b><object><col>",
+        "<svg><template><p></template></svg>",
+        "<foo><object><tr>",
+    };
+    for (String prefix : new String[] { "", "<template><col><svg><b>" }) {
+      for (String unit : units) {
+        String input = prefix + repeat(unit, n);
+        String out = assertTimeoutPreemptively(
+            Duration.ofSeconds(20), () -> p.sanitize(input), prefix + unit);
+        assertTrue(out.length() <= 6 * input.length(), prefix + unit);
+      }
+    }
+  }
+
   /** Random nestings of forms, tables and foreign content end where they end. */
   @Test
   void testRandomFormsDoNotTakeInWhatFollowsTheOutput() throws Exception {
