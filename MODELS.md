@@ -27,10 +27,19 @@ does not establish that a review ran.
 | 1. Build | Astra 6.3 (`gpt-6.3-astra`, through Codex) | Implements one scoped issue or fix on a clean branch based on `main`, reads AGENTS.md, adds hostile-payload regression coverage, and prepares the change for review. |
 | 2. Second build | Opus 5.6 (`claude-opus-5-6`, through Claude Code) | Checks the implementation and tests, corrects gaps within scope, and simplifies code without widening policy or weakening the security invariants. |
 | 3. Independent review | Sol 6.2 (`gpt-6.2-sol`, through Codex) | Reviews Java correctness, public APIs, thread safety, and packaged Java 8/JPMS compatibility. |
-| 3. Independent review | Sol 6 with Daybreak Blue (`gpt-6-sol`, through Codex) | Challenges XSS/mXSS defenses, parser boundaries and resource bounds. Explicitly select Blue access and run the preflight below. Record the requested model ID, any returned model identity, and access program separately. |
+| 3. Attack review | Sol 6.1 with Daybreak Blue (`gpt-6.1-sol`, through Codex) | Challenges XSS/mXSS defenses, parser boundaries and resource bounds. Explicitly select Blue access and run the preflight below. Record the requested model ID, any returned model identity, and access program separately. |
+| 3. Attack review | Astra 6 with Daybreak Blue (`gpt-6-astra`, through Codex) | Attacks the library directly and challenges the state machines of the tag balancer and the policy. Same access, preflight and records as Sol 6.1. |
 | 3. Independent review | Mythos 5.2 (`claude-mythos-5-2`, through Claude Code; requires verified access) | Independently challenges security assumptions with browser parsing behavior, the HTML specification and hostile inputs, including re-parsed output. |
 | 3. Independent review | Sonnet 5.6 (`claude-sonnet-5-6`, through Claude Code) | Checks policy examples, Javadocs and migration guidance for accuracy, concision and plain US English. |
 | 4. Resolve and deliver | Astra 6.3 (`gpt-6.3-astra`, through Codex) | Resolves findings with evidence, validates the final revision, and reports the verdict, remaining blockers and results to the operator. |
+
+Of the Astra and Sol models, use only Astra 6 and Sol 6.1 for attack review:
+finding bypasses, writing hostile payloads, or fuzzing for denial of service.
+Run both with Daybreak Blue. Astra 6.3 and Sol 6.2 are not in Daybreak Blue. They
+have standard access only, and Codex refuses attack work on them ("flagged for
+possible cybersecurity risk"). Keep them to building, correctness review and
+resolution. When they refuse, do not reword the request; give the work to a Blue
+slot.
 
 ### Start here: scope and orchestration
 
@@ -119,7 +128,7 @@ cat "$review_role_file" "$review_packet" > "$review_input"
 shasum -a 256 "$review_packet" "$review_input"
 ```
 
-Use `gpt-6.2-sol` for independent review or `gpt-6.3-astra` for proposal analysis
+Use `gpt-6.2-sol` for correctness review or `gpt-6.3-astra` for proposal analysis
 and resolution. Feed the input through stdin rather than embedding it in a shell
 argument. The final report and JSONL event log are separate artifacts:
 
@@ -200,10 +209,11 @@ and [Claude CLI](https://code.claude.com/docs/en/cli-reference).
 
 ### Daybreak Blue preflight
 
-Use `gpt-6-sol` with explicit `daybreak_blue` access for this review. Keep it
-separate from the standard Sol review. When the full workflow is requested,
-attempt this slot and report any failure. Verify access for the current
-account before starting the review.
+Use `gpt-6.1-sol` and `gpt-6-astra` with explicit `daybreak_blue` access for attack
+review. The commands below show `gpt-6.1-sol`; repeat them with `gpt-6-astra` and
+its own output basename. Keep both separate from the standard Sol review. When
+the full workflow is requested, attempt both slots and report any failure.
+Verify access for the current account before starting the reviews.
 
 Record `codex --version` and inspect the authenticated Codex app-server
 `model/list` result: match the model ID and
@@ -218,8 +228,8 @@ then request `model/list`:
 ```
 
 Retain the catalog response and follow `nextCursor` if it is non-null. Match
-`model: "gpt-6-sol"` and confirm that `availableAccessPrograms.cyber` includes
-`daybreakBlue`. The CLI spells this program `daybreak_blue`.
+`model: "gpt-6.1-sol"` and `model: "gpt-6-astra"`, and confirm that
+`availableAccessPrograms.cyber` includes `daybreakBlue` for each. The CLI spells this program `daybreak_blue`.
 Close the catalog process after collecting results.
 Do not dump auth files or infer access from environment variables.
 
@@ -229,7 +239,7 @@ Then use an empty temporary directory for this harmless probe
 ```sh
 codex exec --ignore-user-config --ephemeral --skip-git-repo-check \
   -C /path/to/empty-directory -s read-only \
-  -m gpt-6-sol -c daybreak=true --cyber-access-program daybreak_blue \
+  -m gpt-6.1-sol -c daybreak=true --cyber-access-program daybreak_blue \
   --json 'Reply exactly READY. Do not use tools or read files.'
 ```
 
@@ -241,13 +251,13 @@ Prepare `review_input` for this slot as above:
 ```sh
 codex exec --ignore-user-config --ephemeral --skip-git-repo-check \
   -C "$review_dir/empty" -s read-only \
-  -m gpt-6-sol -c daybreak=true --cyber-access-program daybreak_blue \
+  -m gpt-6.1-sol -c daybreak=true --cyber-access-program daybreak_blue \
   -c 'model_reasoning_effort="high"' \
-  --json -o "$review_dir/daybreak-blue.txt" \
-  < "$review_input" > "$review_dir/daybreak-blue.jsonl" \
-  2> "$review_dir/daybreak-blue.stderr"
+  --json -o "$review_dir/daybreak-blue-sol.txt" \
+  < "$review_input" > "$review_dir/daybreak-blue-sol.jsonl" \
+  2> "$review_dir/daybreak-blue-sol.stderr"
 review_status=$?
-printf '%s\n' "$review_status" > "$review_dir/daybreak-blue.exit"
+printf '%s\n' "$review_status" > "$review_dir/daybreak-blue-sol.exit"
 ```
 
 Keep repository review and approval controls in force. Do not enable
