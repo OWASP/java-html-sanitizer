@@ -25,11 +25,11 @@ does not establish that a review ran.
 | Step | Model | HTML Sanitizer responsibility |
 | --- | --- | --- |
 | 1. Build | Astra 6.3 (`gpt-6.3-astra`, through Codex) | Implements one scoped issue or fix on a clean branch based on `main`, reads AGENTS.md, adds hostile-payload regression coverage, and prepares the change for review. |
-| 2. Second build | Opus 5.5 (`claude-opus-5-5`, through Claude Code) | Checks the implementation and tests, corrects gaps within scope, and simplifies code without widening policy or weakening the security invariants. |
+| 2. Second build | Opus 5.6 (`claude-opus-5-6`, through Claude Code) | Checks the implementation and tests, corrects gaps within scope, and simplifies code without widening policy or weakening the security invariants. |
 | 3. Independent review | Sol 6.2 (`gpt-6.2-sol`, through Codex) | Reviews Java correctness, public APIs, thread safety, and packaged Java 8/JPMS compatibility. |
 | 3. Independent review | Sol 6 with Daybreak Blue (`gpt-6-sol`, through Codex) | Challenges XSS/mXSS defenses, parser boundaries and resource bounds. Explicitly select Blue access and run the preflight below. Record the requested model ID, any returned model identity, and access program separately. |
 | 3. Independent review | Mythos 5.2 (`claude-mythos-5-2`, through Claude Code; requires verified access) | Independently challenges security assumptions with browser parsing behavior, the HTML specification and hostile inputs, including re-parsed output. |
-| 3. Independent review | Sonnet 5.5 (`claude-sonnet-5-5`, through Claude Code) | Checks policy examples, Javadocs and migration guidance for accuracy, concision and plain US English. |
+| 3. Independent review | Sonnet 5.6 (`claude-sonnet-5-6`, through Claude Code) | Checks policy examples, Javadocs and migration guidance for accuracy, concision and plain US English. |
 | 4. Resolve and deliver | Astra 6.3 (`gpt-6.3-astra`, through Codex) | Resolves findings with evidence, validates the final revision, and reports the verdict, remaining blockers and results to the operator. |
 
 ### Start here: scope and orchestration
@@ -90,9 +90,10 @@ still need adversarial review.
 
 ### CLI recipes
 
-These routes were checked with **Codex CLI 0.169.0** and **Claude Code 2.1.325**
-on **2026-11-14**. Recheck local `--help` when the installed version changes or
-a flag fails; do not silently change models. The commands assume absolute
+The Codex routes were checked with **Codex CLI 0.169.0** on **2026-11-14**, and
+the Claude routes with **Claude Code 2.1.355** on **2026-12-23**. Recheck local
+`--help` when the installed version changes or a flag fails; do not silently
+change models. The commands assume absolute
 `review_dir`, `review_packet`, and `review_role_file` paths. The packet contains
 shared evidence; the role file contains the slot's instructions. Use a fresh
 directory and one output basename per run, including follow-up reviews.
@@ -141,8 +142,8 @@ program exits without a review. For a writable Codex build using
 `--approve-for-me`, do not also pass `-s`/`--sandbox`: that flag combination is
 rejected.
 
-For Claude, use exactly `claude-opus-5-5`, `claude-mythos-5-2`, or
-`claude-sonnet-5-5`. Mythos 5.2 is available only to organizations verified
+For Claude, use exactly `claude-opus-5-6`, `claude-mythos-5-2`, or
+`claude-sonnet-5-6`. Mythos 5.2 is available only to organizations verified
 through Anthropic's programs; an account without that access fails with a
 "may not have access" error. Report the slot as unfilled in that case rather
 than substituting Fable 5.2 or another model. This packet-only recipe disables
