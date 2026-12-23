@@ -71,8 +71,10 @@ public class EbayPolicyExample {
 
   private static final Pattern NUMBER_OR_PERCENT = Pattern.compile(
       "[0-9]+%?");
+  // Possessive, since Java matches a repeated group by recursion otherwise and
+  // runs out of stack on a long value.
   private static final Pattern PARAGRAPH = Pattern.compile(
-      "(?:[\\p{L}\\p{N},'\\.\\s\\-_\\(\\)]|&[0-9]{2};)*");
+      "(?:[\\p{L}\\p{N},'\\.\\s\\-_\\(\\)]|&[0-9]{2};)*+");
   private static final Pattern HTML_ID = Pattern.compile(
       "[a-zA-Z0-9\\:\\-_\\.]+");
   // force non-empty with a '+' at the end instead of '*'

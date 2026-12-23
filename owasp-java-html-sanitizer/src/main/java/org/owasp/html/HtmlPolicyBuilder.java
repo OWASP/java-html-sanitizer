@@ -1247,6 +1247,12 @@ public class HtmlPolicyBuilder {
      * matching the pattern.
      * Multiple calls to {@code matching} are combined to restrict to the
      * intersection of possible matched values.
+     * <p>
+     * The values come from the input, so the pattern has to cope with long and
+     * hostile ones.  Java matches a repeated group such as {@code (?:a|b)*}
+     * by recursion, and runs out of stack on a value of a few thousand
+     * characters; the value is then rejected.  Prefer a character class, or a
+     * possessive quantifier such as {@code (?:a|b)*+}, which does not recurse.
      */
     public AttributeBuilder matching(Pattern pattern) {
       // These value policies are lambdas rather than anonymous classes on
@@ -1256,8 +1262,17 @@ public class HtmlPolicyBuilder {
       // the whole builder and its intermediate maps reachable.  A lambda that
       // uses only its parameters and locals captures nothing else.
       return matching(
-          (elementName, attributeName, value) ->
-              pattern.matcher(value).matches() ? value : null);
+          (elementName, attributeName, value) -> {
+            try {
+              return pattern.matcher(value).matches() ? value : null;
+            } catch (StackOverflowError ex) {
+              // The matcher recurses for each repetition of a group, so the
+              // length of the value decides the depth.  What the pattern did
+              // not match is not allowed.  The matcher is used only here, so
+              // nothing is left half done.
+              return null;
+            }
+          });
     }
 
     /**

@@ -29,6 +29,7 @@ package org.owasp.html.examples;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 
@@ -119,6 +120,21 @@ class ExamplesTest {
       + "<script language=\"text/javascript\">alert(\"bad\");</script>";
     String sanitized = EbayPolicyExample.POLICY_DEFINITION.sanitize(input);
     assertEquals("<p>Hello World</p>", sanitized);
+  }
+
+  /** A long value does not run the eBay patterns out of stack. */
+  @Test
+  void testEbayPolicyTakesLongAttributes() {
+    char[] longValue = new char[1 << 20];
+    Arrays.fill(longValue, 'a');
+    String html = "<img src=\"/i.png\" alt=\"" + new String(longValue)
+        + "\" />";
+    assertEquals(html, EbayPolicyExample.POLICY_DEFINITION.sanitize(html));
+    String bad = "<img src=\"/i.png\" alt=\"" + new String(longValue)
+        + "&lt;\" />";
+    assertEquals(
+        "<img src=\"/i.png\" />",
+        EbayPolicyExample.POLICY_DEFINITION.sanitize(bad));
   }
 
   @Test

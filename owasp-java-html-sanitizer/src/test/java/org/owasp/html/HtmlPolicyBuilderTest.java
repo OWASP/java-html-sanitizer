@@ -1737,6 +1737,25 @@ class HtmlPolicyBuilderTest {
             "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>"));
   }
 
+  /** A pattern that runs out of stack on a long value rejects the value. */
+  @Test
+  void testPatternThatRecursesRejectsLongValues() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("span")
+        .allowAttributes("class").matching(Pattern.compile("(?:[a-z]|-|_| )*"))
+        .onElements("span")
+        .toFactory();
+    assertEquals(
+        "<span class=\"a-b c\">x</span>",
+        p.sanitize("<span class=\"a-b c\">x</span>"));
+    char[] longValue = new char[1 << 20];
+    Arrays.fill(longValue, 'a');
+    // A span left without attributes is dropped too.
+    assertEquals(
+        "x",
+        p.sanitize("<span class=\"" + new String(longValue) + "\">x</span>"));
+  }
+
   /**
    * The renderer elides a form feed, so a {@code <} before one, in the text
    * of an element written as it is, must not wait for a name to follow it.

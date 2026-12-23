@@ -17,6 +17,11 @@ Most recent at top.
       followed by a form feed stayed in the text, since a space cannot start
       a tag, but the renderer elides the form feed.  Parsed HTML holds no
       form feed by then and was not affected.
+    * `matching(Pattern)` rejects a value on which the pattern runs out of
+      stack, instead of letting a `StackOverflowError` out of `sanitize()`.
+      Java matches a repeated group such as `(?:a|b)*` by recursion.  The
+      eBay example had such a pattern, which failed at about 3,000
+      characters of `alt` text, and no longer recurses.
   * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each
