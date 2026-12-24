@@ -44,6 +44,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
+import javax.annotation.Nullable;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1937,6 +1938,34 @@ class HtmlPolicyBuilderTest {
         "<div>x</div>",
         urls.sanitize(
             "<div style=\"background-image:url(" + longValue + ")\">x</div>"));
+    // That value is too long to reach the author's policy.  This one does.
+    int[] calls = new int[1];
+    AttributePolicy recursing = new AttributePolicy() {
+      public @Nullable String apply(
+          String elementName, String attributeName, String value) {
+        ++calls[0];
+        return apply(elementName, attributeName, value);
+      }
+    };
+    PolicyFactory[] recursingUrls = {
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style").onElements("div")
+            .allowUrlProtocols("https").allowUrlsInStyles(recursing)
+            .toFactory(),
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowStyling()
+            .allowUrlProtocols("https").allowUrlsInStyles(recursing)
+            .toFactory(),
+    };
+    for (PolicyFactory p : recursingUrls) {
+      calls[0] = 0;
+      assertEquals(
+          "<div>x</div><div style=\"color:red\">y</div>",
+          p.sanitize(
+              "<div style=\"background-image:url(https://e.com/a)\">x</div>"
+              + "<div style=\"color:red\">y</div>"));
+      assertTrue(calls[0] > 1);
+    }
 
     PolicyFactory element = new HtmlPolicyBuilder()
         .allowElements(
