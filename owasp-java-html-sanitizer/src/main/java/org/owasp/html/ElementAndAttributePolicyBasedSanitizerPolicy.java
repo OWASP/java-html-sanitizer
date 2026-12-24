@@ -1186,6 +1186,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * output can hold one, and in it only a {@code <} that a name follows, or
    * that the output ends before the name: a {@code <} before anything else
    * opens no tag however the text goes on, so {@code <3} and {@code < b} stay.
+   * A character the renderer elides is no part of the output, so the run goes
+   * on across it and what a {@code <} opens is judged without it: the form
+   * feed in {@code <}, a form feed, {@code <b>/noscript>} hides nothing.
    * The run is read from the right, since what a {@code <} opens depends on
    * what survives after it, as the second {@code <} of {@code <<b} shows.
    * What follows one never changes once it has been read, so each is read
@@ -1215,8 +1218,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         recordDroppedRange(lessThan, lessThan + 1);
       } else {
         result.setCharAt(--w, ch);
-        afterThat = after;
-        after = ch;
+        if (!Encoding.isPossiblyElidedCodeunit(ch)) {
+          afterThat = after;
+          after = ch;
+        }
       }
     }
     result.delete(regionStart, w);
@@ -1234,14 +1239,18 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   /**
-   * Stands for the end of the output in {@link #startsTagName}.  No character
-   * of a run that can end in an unfinished tag is this one.
+   * Stands for the end of the output in {@link #startsTagName}.  The renderer
+   * elides this character, so it is never one that survives there.
    */
   private static final char NOTHING = '\0';
 
-  /** True if {@code ch} can be part of a tag that the output ends inside. */
+  /**
+   * True if {@code ch} can be part of a tag that the output ends inside, or
+   * lie in one without being there once it is rendered.
+   */
   private static boolean isTagRunChar(char ch) {
-    return ch == '<' || ch == '/' || isTagNameChar(ch);
+    return ch == '<' || ch == '/' || isTagNameChar(ch)
+        || Encoding.isPossiblyElidedCodeunit(ch);
   }
 
   /**

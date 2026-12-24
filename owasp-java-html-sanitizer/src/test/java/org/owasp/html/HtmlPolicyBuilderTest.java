@@ -1918,6 +1918,14 @@ class HtmlPolicyBuilderTest {
           { "<", gap + "/title", ">", "<", gap, "img src=x onerror=f() ", ">" },
           { "<" + gap, "/title>", "<" + gap, "img src=x onerror=f() >" },
           { "<" + gap + "/title><" + gap + "img src=x onerror=f() >" },
+          // A dropped tag between the '<' and the rest.
+          { "<" + gap + "<b>/title><" + gap + "<b>img src=x onerror=f() >" },
+          { "<" + gap + "<b>", "/title>", "<" + gap + "<b>",
+            "img src=x onerror=f() >" },
+          { "</" + gap + "<b>title><" + gap + "i<b>mg src=x onerror=f() >" },
+          { "<" + gap + "/" + gap + "ti" + gap + "<b>tle>" },
+          { "<" + gap + "img<b> src=x onerror=f() >" },
+          { "<" + gap + "<" + gap + "<b>/title>" },
       };
       for (String[] chunks : chunkings) {
         StringBuilder sb = new StringBuilder();
