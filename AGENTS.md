@@ -32,6 +32,14 @@ Primary threat: XSS, including mutation XSS (mXSS), namespace confusion, and bro
 - Fuzzer tests (`*FuzzerTest.java`) and the AntiSamy test suite are part of the normal test run. The fuzzers seed from the clock and report the seed on failure; reproduce with `-Djunit.seed=<seed>`. A fuzzer failure is a real bug, never something to re-run until it passes.
 - All tests must pass before proposing any change. No exceptions.
 
+## Browser Testing
+
+- Run browser integration tests inside isolated Docker containers.
+- Use Playwright with container-local Chromium.
+- Do not launch the host macOS Google Chrome installation.
+- Do not disable browser sandboxing.
+- Stop retrying browser launches after a startup failure.
+
 ## Security Invariants
 
 Hard rules. Never violate them, never refactor around them.
