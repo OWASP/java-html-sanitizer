@@ -1038,6 +1038,60 @@ class HtmlPolicyBuilderTest {
   }
 
   /**
+   * A caller that drives the policy itself has no tag balancer in front of
+   * it and so no nesting limit.  What a start tag is judged by must not be
+   * looked for among all the open elements each time, which took minutes
+   * here.  Each shape takes well under a second now.
+   */
+  @Test
+  void testManyStartTagsInDeepOutputAreLinear() {
+    final int n = 100000;
+    final PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements(
+            "div", "svg", "object", "table", "tr", "td", "form", "template",
+            "input", "select")
+        .allowElements((name, attrs) -> "template", "section")
+        .allowWithoutAttributes("input", "object")
+        .toFactory();
+    String[][] shapes = {
+        // What is open first, what is then nested, and the start tags.
+        { "", "div", "table", "td", "form", "template" },
+        { "", "svg", "table", "td", "form", "template" },
+        { "", "object", "table", "td", "form", "template" },
+        { "", "td", "table", "td", "form", "template", "input", "select" },
+        { "template", "div", "table", "td", "form", "template" },
+        // The browser's context in the template is not known.
+        { "section svg", "div", "form", "template" },
+        { "section svg section", "div", "form", "template" },
+    };
+    for (String[] shape : shapes) {
+      for (int i = 2; i < shape.length; ++i) {
+        final String inner = shape[i];
+        final StringBuilder sb = new StringBuilder();
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+          HtmlSanitizer.Policy p = policy.apply(
+              HtmlStreamRenderer.create(sb, Handler.DO_NOTHING));
+          p.openDocument();
+          for (String name : shape[0].split(" ")) {
+            if (!name.isEmpty()) { p.openTag(name, new ArrayList<>()); }
+          }
+          for (int k = 0; k < n; ++k) {
+            p.openTag(shape[1], new ArrayList<>());
+          }
+          for (int k = 0; k < n; ++k) {
+            p.openTag(inner, new ArrayList<>());
+            p.closeTag(inner);
+          }
+          p.closeDocument();
+        }, Arrays.toString(shape) + " " + inner);
+        int first = sb.indexOf("<" + shape[1] + ">");
+        assertTrue(first >= 0 && sb.lastIndexOf("</" + shape[1] + ">") > first,
+            inner);
+      }
+    }
+  }
+
+  /**
    * Checks duplicate removal against a plain model on many random tags:
    * the first copy of each allowed name is kept, in input order, and every
    * later copy is dropped.  The names share first letters, include names
