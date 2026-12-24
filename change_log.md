@@ -8,7 +8,12 @@ Most recent at top.
       pass the value through unchanged.  The CSS is now rewritten, properties
       outside that schema, such as `display` and `position`, are dropped, and
       so is every `url(...)` unless the policy calls `allowUrlsInStyles`;
-      absolute URLs also need `allowUrlProtocols`.  To allow more properties
+      absolute URLs also need `allowUrlProtocols`.  Values the schema does
+      not allow, such as `var(...)`, are dropped too.  When nothing is left,
+      the `style` attribute goes, and with it the tags of an `a`, `font`,
+      `img`, `input` or `span` that has no other attribute, unless
+      `allowWithoutAttributes` names it; their content stays, so text that
+      `<span style="display:none">` hid is shown.  To allow more properties
       on these elements only, pass
       `CssSchema.union(CssSchema.DEFAULT, extra).toAttributePolicy()` to
       `matching`.  That drops every `url(...)`; to keep some, pass
@@ -34,12 +39,12 @@ Most recent at top.
       Sometimes the input ends a form that the output has to keep open, as
       with a `</form>` inside its table.  A later form then closes that one
       first, with any table in it, so one table can come out as two.  It is
-      dropped instead if it starts directly in that table, outside its cells,
-      or if an element policy made it from another element.  As before,
-      outside a `template`, a form inside one that the input has not ended is
-      dropped.  SVG and MathML forms and templates that could cause the same
-      problem are dropped and their content is kept.  A change listener is
-      told what is dropped.
+      dropped instead if it starts in a table, outside that table's cells and
+      captions, or if an element policy made it from another element.  As
+      before, outside a `template`, a form inside one that the input has not
+      ended is dropped.  SVG and MathML forms and templates that could cause
+      the same problem are dropped and their content is kept.  A change
+      listener is told what is dropped.
     * An `object`, `applet` or `marquee` in the output no longer makes a link
       or other formatting element wrap what follows the output.  With a
       policy that allows these and table elements, a browser could close one

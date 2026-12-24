@@ -1269,8 +1269,9 @@ public class HtmlPolicyBuilder {
      * by recursion, and runs out of stack on a value of a few thousand
      * characters, fewer on a small thread stack; the value is then rejected.
      * Prefer a character class.  A possessive quantifier such as
-     * {@code (?:a|b)*+} does not recurse either, but gives nothing back to
-     * what follows it in the pattern.
+     * {@code (?:a|b)*+} does not recurse either, but does not go back into a
+     * repetition it has matched, so {@code (?:a|ab)*+} does not match
+     * {@code ab}.
      */
     public AttributeBuilder matching(Pattern pattern) {
       // These value policies are lambdas rather than anonymous classes on
