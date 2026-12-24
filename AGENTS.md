@@ -2,6 +2,12 @@
 
 Guidance for AI-assisted work in this repository. This is a security-critical library. When in doubt, do less and ask a maintainer.
 
+For model-assisted work, use [MODELS.md](MODELS.md) as the single source for
+the [lineup](MODELS.md#lineup) and [review scope](MODELS.md#choose-the-review-scope).
+Run selected builds in sequence, freeze the revision for independent review,
+then validate accepted changes against the final revision. The invariants,
+test requirements and release restrictions below apply at every scope.
+
 ## Project
 
 OWASP Java HTML Sanitizer (`com.googlecode.owasp-java-html-sanitizer:owasp-java-html-sanitizer`). Takes attacker-controlled HTML and produces HTML that is safe to embed in a web page. Allowlist policies are built with `HtmlPolicyBuilder` and compiled into thread-safe `PolicyFactory` instances.
