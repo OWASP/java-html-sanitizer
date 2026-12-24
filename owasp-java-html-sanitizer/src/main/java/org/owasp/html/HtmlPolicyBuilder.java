@@ -1371,10 +1371,13 @@ public class HtmlPolicyBuilder {
      * {@code style} on every element.  Without one, it is vetted by the
      * {@code matching(...)} policies alone, and if there are none, or only
      * {@link AttributePolicy#IDENTITY_ATTRIBUTE_POLICY}, against
-     * {@link CssSchema#DEFAULT}.  To use another schema on these elements
-     * only, pass {@link CssSchema#toAttributePolicy} to {@code matching}.
-     * {@link PolicyFactory#and} intersects the default with the schema of the
-     * other factory, as it does any two schemas.
+     * {@link CssSchema#DEFAULT}.  The builder's own vetting drops every
+     * {@code url(...)} unless {@link HtmlPolicyBuilder#allowUrlsInStyles}
+     * allows it; absolute URLs also need
+     * {@link HtmlPolicyBuilder#allowUrlProtocols}.  To use another schema on
+     * these elements only, pass {@link CssSchema#toAttributePolicy} to
+     * {@code matching}.  {@link PolicyFactory#and} intersects the default
+     * with the other factory's schema, if it has one.
      */
     @SuppressWarnings("synthetic-access")
     public HtmlPolicyBuilder onElements(String... elementNames) {
