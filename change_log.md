@@ -5,16 +5,22 @@ Most recent at top.
     * `allowAttributes("style").onElements(...)` with neither
       `allowStyling` nor a `matching(...)` policy of your own now vets the
       CSS against `CssSchema.DEFAULT`, as `.globally()` does.  It used to
-      pass the value through unchanged.  Properties outside that schema are
-      now dropped, and so is every `url(...)` unless the policy calls
-      `allowUrlsInStyles`; absolute URLs also need `allowUrlProtocols`.  To
-      allow more properties on these elements only, pass
+      pass the value through unchanged.  The CSS is now rewritten, properties
+      outside that schema, such as `display` and `position`, are dropped, and
+      so is every `url(...)` unless the policy calls `allowUrlsInStyles`;
+      absolute URLs also need `allowUrlProtocols`.  To allow more properties
+      on these elements only, pass
       `CssSchema.union(CssSchema.DEFAULT, extra).toAttributePolicy()` to
       `matching`.  That drops every `url(...)`; to keep some, pass
-      `toAttributePolicy` a function that vets them.  Or call
-      `allowStyling(schema)`, which allows `style` on every element and
-      follows the two URL settings above.  If the other factory also has a
-      style schema, `PolicyFactory.and` keeps only what both allow.
+      `toAttributePolicy` a function that vets them.  To allow them on every
+      element instead, call
+      `allowStyling(CssSchema.union(CssSchema.DEFAULT, extra))`, which
+      follows the two URL settings above.
+    * `PolicyFactory.and` can keep less CSS because of that.  A factory that
+      allows `style` with a bare `onElements` now counts as using
+      `CssSchema.DEFAULT` and its own URL settings, so on those elements the
+      combined policy keeps only what these and any style policy of the
+      other factory both allow.
     * A form no longer takes in the part of the page that follows the
       sanitized output.  A form end tag, or a second form, inside a table in
       a form made the output hold an empty `<form></form>` there, and a
@@ -24,19 +30,22 @@ Most recent at top.
       SVG or MathML form inside an HTML form, or of an SVG or MathML form or
       template inside an HTML template, could do the same.
     * To do that, some form markup now changes.  A table in a form no longer
-      holds an empty form, except in a `template`, where it does no harm.  A
-      form still open when a later one starts is closed first, with any
-      table in it, so one table can come out as two.  While an earlier form
-      is still open in the output, a later one is dropped if it starts
-      directly in such a table, outside its cells, or if an element policy
-      made it from another element.  SVG and MathML forms and templates that
-      could cause the same problem are dropped and their content is kept.  A
-      change listener is told what is dropped.
-    * A link or other formatting element, in the output or around it in the
-      page, is no longer wrapped around what follows the sanitized output.
-      With a policy that allows `object`, `applet` or `marquee`, and table
-      elements, a browser could close such an element of the output without
-      its end tag, which hides the formatting element from its own.
+      holds an empty form, except in a `template`, where it does no harm.
+      Sometimes the input ends a form that the output has to keep open, as
+      with a `</form>` inside its table.  A later form then closes that one
+      first, with any table in it, so one table can come out as two.  It is
+      dropped instead if it starts directly in that table, outside its cells,
+      or if an element policy made it from another element.  As before,
+      outside a `template`, a form inside one that the input has not ended is
+      dropped.  SVG and MathML forms and templates that could cause the same
+      problem are dropped and their content is kept.  A change listener is
+      told what is dropped.
+    * An `object`, `applet` or `marquee` in the output no longer makes a link
+      or other formatting element wrap what follows the output.  With a
+      policy that allows these and table elements, a browser could close one
+      without its end tag.  A link around it, in the output or in the page,
+      then did not see its own end tag, and the browser reopened it around
+      the rest of the page.
     * To do that, table elements and `template`s are now sometimes dropped
       inside an `object`, `applet` or `marquee`.  This applies for the rest
       of the input once the output holds a `template`, or a table element
@@ -46,11 +55,13 @@ Most recent at top.
       the table.  One that would be the first of these, inside an `object`,
       `applet` or `marquee`, is dropped too.  The text of dropped cells runs
       together as text of the `object`, and is dropped if the policy
-      disallows text there.  Tables in an `object` are otherwise kept.
+      disallows text there.  A `template` in one of these is always dropped,
+      so whatever the policy keeps of its content is no longer inert.
+      Tables in an `object` are otherwise kept.
     * Text that a preprocessor or other caller supplies can no longer end a
       kept element such as `title` early from inside a `style` in it.  A `<`
-      followed by a form feed stayed in the text, since a space cannot start
-      a tag, but the renderer elides the form feed.  The same held for a
+      followed by a form feed stayed in the text, because whitespace after a
+      `<` starts no tag, but the renderer elides the form feed.  The same held for a
       form feed, or another character the renderer elides, between a `<` and
       a tag that is removed from the text.  Parsed HTML holds no such
       character by then and was not affected.
@@ -65,9 +76,9 @@ Most recent at top.
       `ul` and `g` allowed, `<template><g><col>` let a `StackOverflowError`
       out of `sanitize()`, in every release since 20260921.1.
     * A caller that drives the policy from `PolicyFactory.apply` itself, and
-      so without the nesting limit of `sanitize`, no longer waits a time
-      quadratic in the input for many `form` start tags in deeply nested
-      elements, or many `input` or `select` start tags in many open cells.
+      so without the nesting limit of `sanitize`, no longer takes quadratic
+      time for many `form` start tags in deeply nested elements, or many
+      `input` or `select` start tags in many open cells.
   * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each

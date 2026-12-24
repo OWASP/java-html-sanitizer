@@ -172,8 +172,10 @@ public final class PolicyFactory
    * <p>
    * A {@code style} attribute that a builder allowed without a schema or a
    * {@code matching(...)} policy counts as allowed under
-   * {@link CssSchema#DEFAULT}.  If the other factory also has a style schema,
-   * only what both schemas allow is kept.
+   * {@link CssSchema#DEFAULT} and that builder's URL settings.  If the other
+   * factory also allows {@code style} on an element, only what both allow is
+   * kept there, whether the other vets it by a schema or by a
+   * {@code matching(...)} policy.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder

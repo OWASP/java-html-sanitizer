@@ -110,7 +110,7 @@ need to be explicitly whitelisted using the `allowWithoutAttributes()`
 method if you want them to be allowed through the filter when these
 elements do not include any attributes.
 
-[Attribute policies](https://www.javadoc.io/doc/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer/latest/org/owasp/html/AttributePolicy.html) allow running custom code too.  Adding an attribute policy does not weaken the URL attribute checks, or the CSS vetting that `allowStyling` and `allowAttributes("style").globally()` set up. Without those, a `matching(...)` policy on `allowAttributes("style").onElements(...)` replaces the default CSS vetting and is the only check on the value.
+[Attribute policies](https://www.javadoc.io/doc/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer/latest/org/owasp/html/AttributePolicy.html) allow running custom code too.  Adding an attribute policy does not weaken the URL attribute checks, or the CSS vetting that `allowStyling` and `allowAttributes("style").globally()` set up. Without those, `allowAttributes("style").onElements(...)` vets the value against `CssSchema.DEFAULT`. A `matching(...)` policy there replaces that vetting and is the only check on the value.
 
 ```Java
 PolicyFactory myPolicy = new HtmlPolicyBuilder()

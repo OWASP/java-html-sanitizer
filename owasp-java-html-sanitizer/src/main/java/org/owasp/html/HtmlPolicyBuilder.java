@@ -1368,16 +1368,18 @@ public class HtmlPolicyBuilder {
      * <p>
      * A {@code style} attribute is vetted against the schema given to
      * {@link HtmlPolicyBuilder#allowStyling(CssSchema)}, which also allows
-     * {@code style} on every element.  Without one, it is vetted by the
-     * {@code matching(...)} policies alone, and if there are none, or only
-     * {@link AttributePolicy#IDENTITY_ATTRIBUTE_POLICY}, against
+     * {@code style} on every element, or against {@link CssSchema#DEFAULT}
+     * after {@code allowAttributes("style").globally()}; any
+     * {@code matching(...)} policies apply too.  Without either, it is vetted
+     * by the {@code matching(...)} policies alone, and if there are none, or
+     * only {@link AttributePolicy#IDENTITY_ATTRIBUTE_POLICY}, against
      * {@link CssSchema#DEFAULT}.  The builder's own vetting drops every
      * {@code url(...)} unless {@link HtmlPolicyBuilder#allowUrlsInStyles}
      * allows it; absolute URLs also need
      * {@link HtmlPolicyBuilder#allowUrlProtocols}.  To use another schema on
      * these elements only, pass {@link CssSchema#toAttributePolicy} to
      * {@code matching}.  {@link PolicyFactory#and} intersects the default
-     * with the other factory's schema, if it has one.
+     * with any style policy of the other factory.
      */
     @SuppressWarnings("synthetic-access")
     public HtmlPolicyBuilder onElements(String... elementNames) {
