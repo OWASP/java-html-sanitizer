@@ -3897,8 +3897,8 @@ class HtmlSanitizerTest {
         .allowElements((name, attrs) -> "template", "section")
         .toFactory();
     assertEquals(
-        "<template><form><svg></svg></form></template>",
-        p.sanitize("<section><form><svg><form>"));
+        "<template><form><svg>x</svg></form></template>",
+        p.sanitize("<section><form><svg><form>x"));
     assertEquals(
         "<b><svg><desc><template>xyz</template></desc></svg></b>",
         p.sanitize(
@@ -3909,7 +3909,7 @@ class HtmlSanitizerTest {
   /**
    * The policy keeps an index of the open output elements of each kind that
    * start tags are judged by.  Each has to agree with the stack of open
-   * elements whenever something is written.
+   * elements whenever a start tag or text is written.
    */
   @Test
   void testIndexesOfOpenOutputElementsAgreeWithTheStack() throws Exception {
@@ -3982,7 +3982,8 @@ class HtmlSanitizerTest {
         "markerOutputEntries", "foreignRootOutputEntries",
         "formattingOutputEntries", "formOutputEntries",
         "templateOutputEntries", "htmlTemplateOutputEntries",
-        "htmlSelectOutputEntries",
+        "htmlSelectOutputEntries", "tableScopeOutputEntries",
+        "formScopeOutputEntries",
     };
     IntVector[] expected = new IntVector[indexes.length];
     for (int k = 0; k < expected.length; ++k) { expected[k] = new IntVector(); }
@@ -3996,6 +3997,13 @@ class HtmlSanitizerTest {
           name.equals("a") || name.equals("b"), name.equals("form"),
           name.equals("template"), name.equals("template") && !isForeign,
           name.equals("select") && !isForeign,
+          name.equals("table") || name.equals("caption")
+              || name.equals("select") || name.equals("td")
+              || name.equals("template") || name.equals("th"),
+          isForeign || markers.contains(name) || name.equals("caption")
+              || name.equals("html") || name.equals("select")
+              || name.equals("table") || name.equals("td")
+              || name.equals("template") || name.equals("th"),
       };
       for (int k = 0; k < in.length; ++k) {
         if (in[k]) { expected[k].add(i); }
