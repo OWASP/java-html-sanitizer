@@ -27,6 +27,7 @@
 
 package org.owasp.html;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -3850,6 +3851,171 @@ class HtmlSanitizerTest {
         renamed.sanitize(
             "<object>" + a + "<caption><svg><desc><marquee><table><td>"
             + "<table>"));
+  }
+
+  /** Whether tables may nest is judged anew for each document. */
+  @Test
+  void testTableDoubtsEndWithTheDocument() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "template", "object", "table", "tbody", "tr", "td")
+        .allowWithoutAttributes("object")
+        .toFactory();
+    StringBuilder sb = new StringBuilder();
+    HtmlSanitizer.Policy policy = p.apply(
+        HtmlStreamRenderer.create(sb, Handler.DO_NOTHING));
+    HtmlSanitizer.sanitize("<template></template>", policy);
+    assertEquals("<template></template>", sb.toString());
+    sb.setLength(0);
+    HtmlSanitizer.sanitize("<object><table><tr><td>x</table></object>", policy);
+    assertEquals(
+        "<object><table><tbody><tr><td>x</td></tr></tbody></table></object>",
+        sb.toString());
+  }
+
+  /** A header cell holds a table as a data cell does. */
+  @Test
+  void testTableInObjectInHeaderCellIsKept() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("object", "table", "tr", "th")
+        .allowWithoutAttributes("object")
+        .toFactory();
+    assertEquals(
+        "<table><tr><th>x<object><table></table></object></th></tr></table>",
+        p.sanitize("<th>x<object><table>"));
+  }
+
+  /**
+   * In a template an element policy made, the browser's context is unknown.
+   * With an svg open there or around it, a form in a form, and a template
+   * inside formatting, are dropped and their content is kept.
+   */
+  @Test
+  void testFormsAndTemplatesInUnknownTemplatesAreDropped() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("form", "svg", "desc", "b")
+        .allowElements((name, attrs) -> "template", "section")
+        .toFactory();
+    assertEquals(
+        "<template><form><svg></svg></form></template>",
+        p.sanitize("<section><form><svg><form>"));
+    assertEquals(
+        "<b><svg><desc><template>xyz</template></desc></svg></b>",
+        p.sanitize(
+            "<b><svg><desc><section>x<section>y</section>z</section></desc>"
+            + "</svg></b>"));
+  }
+
+  /**
+   * The policy keeps an index of the open output elements of each kind that
+   * start tags are judged by.  Each has to agree with the stack of open
+   * elements whenever something is written.
+   */
+  @Test
+  void testIndexesOfOpenOutputElementsAgreeWithTheStack() throws Exception {
+    String[] names = {
+        "form", "form", "table", "table", "tr", "td", "th", "caption",
+        "object", "marquee", "b", "a", "div", "p", "select", "option", "svg",
+        "math", "desc", "mtext", "template", "section", "unknown",
+    };
+    PolicyFactory[] factories = new PolicyFactory[2];
+    for (int i = 0; i < 2; ++i) {
+      HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+          .allowElements(names)
+          .allowWithoutAttributes("a", "object")
+          .allowElements(
+              (name, attrs) -> name.equals("section") ? "template" : null,
+              "section", "unknown");
+      // The policy then tracks where the text of a dropped form lands, and
+      // takes entries out of the middle of the stack.
+      if (i == 1) { b.disallowTextIn("form"); }
+      factories[i] = b.toFactory();
+    }
+    Random rnd = new Random(20261224L);
+    int[] checks = new int[1];
+    for (int run = 0; run < 20000; ++run) {
+      StringBuilder input = new StringBuilder();
+      if (run % 4 == 1) { input.append("<form><table>"); }
+      for (int i = 0, n = 4 + rnd.nextInt(16); i < n; ++i) {
+        String name = names[rnd.nextInt(names.length)];
+        int kind = rnd.nextInt(10);
+        input.append(kind < 6 ? "<" + name + ">"
+            : kind < 8 ? "</" + name + ">" : "x");
+      }
+      input.append("x");
+      ElementAndAttributePolicyBasedSanitizerPolicy[] policy =
+          new ElementAndAttributePolicyBasedSanitizerPolicy[1];
+      HtmlStreamEventReceiver out = new HtmlStreamEventReceiverWrapper(
+          HtmlStreamRenderer.create(new StringBuilder(), Handler.DO_NOTHING)) {
+        @Override
+        public void openTag(String elementName, List<String> attrs) {
+          super.openTag(elementName, attrs);
+          assertIndexesAgree(policy[0], input.toString());
+          ++checks[0];
+        }
+
+        @Override
+        public void text(String text) {
+          super.text(text);
+          assertIndexesAgree(policy[0], input.toString());
+          ++checks[0];
+        }
+      };
+      policy[0] = (ElementAndAttributePolicyBasedSanitizerPolicy)
+          factories[run % 2].apply(out);
+      HtmlSanitizer.sanitize(input.toString(), policy[0]);
+    }
+    assertTrue(checks[0] > 50000, "" + checks[0]);
+  }
+
+  private static void assertIndexesAgree(
+      ElementAndAttributePolicyBasedSanitizerPolicy policy, String input) {
+    List<?> stack = (List<?>) fieldOf(policy, "openElementStack");
+    FlagVector foreign =
+        (FlagVector) fieldOf(policy, "outputElementInForeignContent");
+    List<String> tableParts = Arrays.asList(
+        "caption", "col", "colgroup", "table", "tbody", "td", "tfoot", "th",
+        "thead", "tr");
+    List<String> markers = Arrays.asList("applet", "marquee", "object");
+    String[] indexes = {
+        "emittedOutputEntries", "tablePartOutputEntries",
+        "markerOutputEntries", "foreignRootOutputEntries",
+        "formattingOutputEntries", "formOutputEntries",
+        "templateOutputEntries", "htmlTemplateOutputEntries",
+        "htmlSelectOutputEntries",
+    };
+    IntVector[] expected = new IntVector[indexes.length];
+    for (int k = 0; k < expected.length; ++k) { expected[k] = new IntVector(); }
+    for (int i = 1; i < stack.size(); i += 2) {
+      String name = (String) stack.get(i);
+      if (name == null) { continue; }
+      boolean isForeign = foreign.get(i / 2);
+      boolean[] in = {
+          true, tableParts.contains(name), markers.contains(name),
+          name.equals("svg") || name.equals("math"),
+          name.equals("a") || name.equals("b"), name.equals("form"),
+          name.equals("template"), name.equals("template") && !isForeign,
+          name.equals("select") && !isForeign,
+      };
+      for (int k = 0; k < in.length; ++k) {
+        if (in[k]) { expected[k].add(i); }
+      }
+    }
+    for (int k = 0; k < indexes.length; ++k) {
+      assertEquals(
+          expected[k].toString(), fieldOf(policy, indexes[k]).toString(),
+          indexes[k] + " of " + stack + " for " + input);
+    }
+  }
+
+  private static Object fieldOf(Object o, String name) {
+    try {
+      Field f = o.getClass().getDeclaredField(name);
+      f.setAccessible(true);
+      return f.get(o);
+    } catch (ReflectiveOperationException ex) {
+      throw new AssertionError(name, ex);
+    }
   }
 
   /** The checks for a stranded marker stay linear in the input. */
