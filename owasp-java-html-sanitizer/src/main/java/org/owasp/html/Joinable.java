@@ -103,7 +103,11 @@ interface Joinable<T> {
         SJ joined = policies.size() == 1
             ? policies.iterator().next()
             : strategy.join(policies);
-        uniq.add(Objects.requireNonNull(baseType.cast(joined)));
+        T result = Objects.requireNonNull(baseType.cast(joined));
+        // An earlier strategy may have returned this same policy.  Keep the
+        // later place, so that a policy given last still runs last.
+        uniq.remove(result);
+        uniq.add(result);
       });
     }
 
