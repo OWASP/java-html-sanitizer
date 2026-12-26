@@ -345,7 +345,7 @@ class GuardOrderTest {
 
   /** Rebuilding the guard after and() must not join custom policies again. */
   @Test
-  void andRunsACustomStrategyOnlyOnWhatItWasGiven() {
+  void rebuildingTheAnimationGuardDoesNotRejoinCustomPolicies() {
     Strategy last = policies -> {
       JoinableAttributePolicy result = null;
       for (JoinableAttributePolicy p : policies) { result = p; }

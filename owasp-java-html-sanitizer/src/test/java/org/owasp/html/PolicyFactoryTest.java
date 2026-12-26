@@ -28,7 +28,6 @@
 package org.owasp.html;
 
 import java.io.IOException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -37,7 +36,6 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 final class PolicyFactoryTest {
 
@@ -176,24 +174,32 @@ final class PolicyFactoryTest {
 
   /** Joining again must not add a guard to run each time. */
   @Test
-  void testRepeatedAndStaysFastWithAttributeNameGuards() {
-    PolicyFactory f = new HtmlPolicyBuilder().allowElements("svg", "set")
-        .allowAttributes("class").globally()
+  void testRepeatedAndKeepsOneAttributeNameGuard() {
+    PolicyFactory guarded = new HtmlPolicyBuilder()
+        .allowElements("svg", "set").allowAttributes("class").globally()
         .allowAttributes("attributeName").onElements("set").toFactory();
-    PolicyFactory g = f;
-    for (int i = 0; i < 20000; ++i) {
-      g = g.and(new HtmlPolicyBuilder().toFactory());
+    PolicyFactory custom = new HtmlPolicyBuilder()
+        .allowElements("svg", "set").allowAttributes("class").globally()
+        .allowAttributes("attributeName").matching((e, n, v) -> v)
+        .onElements("set").toFactory();
+    for (int i = 0; i < 5; ++i) {
+      assertEquals(1, attributeNamePolicies(guarded));
+      assertEquals(2, attributeNamePolicies(custom));
+      guarded = guarded.and(new HtmlPolicyBuilder().toFactory());
+      custom = custom.and(guarded);
     }
     String input = "<svg><set attributeName=\"class\"></set></svg>";
-    StringBuilder many = new StringBuilder("<svg>");
-    for (int i = 0; i < 20000; ++i) {
-      many.append("<set attributeName=\"class\"></set>");
-    }
-    String html = many.append("</svg>").toString();
-    PolicyFactory joined = g;
-    assertEquals(input, joined.sanitize(input));
-    assertEquals(html, assertTimeoutPreemptively(
-        Duration.ofSeconds(20), () -> joined.sanitize(html)));
+    assertEquals(input, guarded.sanitize(input));
+    assertEquals(input, custom.sanitize(input));
+  }
+
+  private static int attributeNamePolicies(PolicyFactory f) {
+    AttributePolicy p = ((ElementAndAttributePolicyBasedSanitizerPolicy)
+        f.apply(HtmlStreamRenderer.create(
+            new StringBuilder(), Handler.DO_NOTHING)))
+        .elAndAttrPolicies.get("set").attrPolicies.get("attributeName");
+    return p instanceof JoinedAttributePolicy
+        ? ((JoinedAttributePolicy) p).policies.size() : 1;
   }
 
   /**

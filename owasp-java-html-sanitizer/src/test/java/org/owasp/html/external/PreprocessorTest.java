@@ -170,7 +170,7 @@ class PreprocessorTest {
             (path, output) -> assertEquals("<b>x11</b>", output, path));
   }
 
-  /** Neither may take stack in proportion to the number of processors. */
+  /** Neither composing nor wrapping may take stack for each processor. */
   @Test
   void anyNumberOfPreprocessorsCanBeComposed() {
     int n = 100000;
