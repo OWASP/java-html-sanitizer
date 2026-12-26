@@ -36,7 +36,7 @@ compatibility shims. You only need the sanitizer dependency.
 ## Getting Started
 
 Use [Maven Central](https://central.sonatype.com/artifact/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer) and pin an exact version.
-The examples below use `20261226.1`. Check the badge above for the latest release.
+The examples below pin a release. Check the badge above for the latest one.
 
 ### Maven
 
@@ -71,7 +71,7 @@ Avoid version ranges and dynamic selectors such as `+`. Review the
 See the [Maven guide](docs/maven.md) for module path and bytecode checks,
 or [Getting Started](docs/getting_started.md) for installation without Maven.
 If the hosted Javadocs lag behind a release, download the
-[20261226.1 Javadoc JAR](https://repo.maven.apache.org/maven2/com/googlecode/owasp-java-html-sanitizer/owasp-java-html-sanitizer/20261226.1/owasp-java-html-sanitizer-20261226.1-javadoc.jar) and open `index.html` after extracting it.
+[Javadoc JAR](https://repo.maven.apache.org/maven2/com/googlecode/owasp-java-html-sanitizer/owasp-java-html-sanitizer/20261226.1/owasp-java-html-sanitizer-20261226.1-javadoc.jar) and open `index.html` after extracting it.
 
 ## Java compatibility
 
@@ -83,18 +83,28 @@ If the hosted Javadocs lag behind a release, download the
 
 ## Upgrading from 20240325.1
 
+Several published [vulnerabilities](docs/vulnerabilities.md) affect
+`20240325.1`, including the XSS in CVE-2025-66021. It no longer receives fixes.
+
 1. Update the sanitizer version in your build. Remove any explicit
    `java8-shim` or `java10-shim` dependencies. Since `20260921.1` both
    ship inside the sanitizer JAR. Modular applications should import
    only the exported `org.owasp.html` package.
-2. Run your policies against representative HTML and compare the rendered
+2. **Breaking:** if your code imports `org.owasp.html.examples`, such as
+   `EbayPolicyExample`, it no longer compiles. Since `20260921.1` those
+   classes are not in the JAR. Copy the current version from
+   [examples](examples/README.md) into your own source and adapt it.
+3. Run your policies against representative HTML and compare the rendered
    output. Check links, lists, forms, tables and any SVG or MathML you
    allow. Test both the content you want to keep and what should be removed.
-3. Check inline styles. In `20261226.1`, `allowAttributes("style").onElements(...)`
+4. Check inline styles. Since `20261226.1`, `allowAttributes("style").onElements(...)`
    uses `CssSchema.DEFAULT` when you supply neither `allowStyling` nor a
-   custom `matching(...)` policy. For example, removing `display: none` can
-   make previously hidden text visible. Retest combined policies as well.
-4. If you store sanitized HTML, review cached and persisted output.
+   custom `matching(...)` policy. Properties outside that schema are dropped,
+   and so is every `url(...)` unless the policy calls `allowUrlsInStyles`.
+   For example, removing `display: none` can make previously hidden text
+   visible. The `20261226.1` entry in the [change log](change_log.md) explains
+   how to allow more. Retest combined policies as well.
+5. If you store sanitized HTML, review cached and persisted output.
    Upgrading the JAR only affects HTML processed after the upgrade.
    Where possible, sanitize the original input again with the updated policy.
 
