@@ -727,7 +727,10 @@ class HtmlPolicyBuilderTest {
             links));
   }
 
-  /** Whitespace that the URL protocol guard trims, as HTML source. */
+  /**
+   * Whitespace that the URL protocol guard trims, as HTML source.  The lexer
+   * drops a form feed itself, so only a value from elsewhere can hold one.
+   */
   private static final List<String> URL_PADDING = Collections.unmodifiableList(
       Arrays.asList(" ", "&#9;", "&#10;", "&#12;", "&#13;", " &#13;&#10;&#9; "));
 
@@ -786,6 +789,12 @@ class HtmlPolicyBuilderTest {
         .allowAttributes("href").matching(Pattern.compile("(?s).*example.*"))
         .globally()
         .toFactory());
+    // Allows no elements, so and() applies its rule to the other's elements.
+    PolicyFactory globalOnly = new HtmlPolicyBuilder()
+        .allowAttributes("href").matching(NOT_BLOCKED).globally()
+        .toFactory();
+    factories.put("plain.and(globalOnly)", plain.and(globalOnly));
+    factories.put("globalOnly.and(plain)", globalOnly.and(plain));
     int i = 0;
     for (PolicyFactory rule : Arrays.asList(perElement, global)) {
       for (PolicyFactory other : Arrays.asList(
@@ -896,6 +905,101 @@ class HtmlPolicyBuilderTest {
       supplied[0] = " " + control + "https://blocked.example/";
       assertEquals("x", f.sanitize("<a>x</a>"));
     }
+
+    // Hostile size.
+    char[] spaces = new char[300_000];
+    Arrays.fill(spaces, ' ');
+    String padding = new String(spaces);
+    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+      supplied[0] = padding + "https://blocked.example/" + padding;
+      assertEquals("x", f.sanitize("<a>x</a>"));
+      supplied[0] = padding + "https://ok.example/" + padding;
+      assertEquals(
+          "<a href=\"https://ok.example/\">x</a>", f.sanitize("<a>x</a>"));
+      supplied[0] = padding;
+      assertEquals("<a href=\"\">x</a>", f.sanitize("<a>x</a>"));
+    });
+  }
+
+  /** Issue #555.  Events sent straight to the policy are trimmed as well. */
+  @Test
+  void testMatchingPoliciesSeeTrimmedUrlsFromADirectCaller() {
+    for (String url : new String[] {
+        "https://blocked.example/", "https://ok.example/" }) {
+      StringBuilder sb = new StringBuilder();
+      HtmlSanitizer.Policy policy = httpsLinks()
+          .allowAttributes("href").matching(NOT_BLOCKED).onElements("a")
+          .build(HtmlStreamRenderer.create(sb, Handler.DO_NOTHING));
+      policy.openDocument();
+      policy.openTag(
+          "a", new ArrayList<>(Arrays.asList("href", "\t\r\n\f " + url + " ")));
+      policy.text("x");
+      policy.closeTag("a");
+      policy.closeDocument();
+      assertEquals(
+          url.contains("blocked")
+          ? "x" : "<a href=\"https://ok.example/\">x</a>",
+          sb.toString());
+    }
+  }
+
+  /**
+   * Issue #555.  A policy on an attribute that holds a list of URLs sees the
+   * whole list, trimmed at its two ends only.
+   */
+  @Test
+  void testMatchingPoliciesSeeTheWholeUrlListTrimmedAtItsEnds() {
+    String[][] cases = {
+        { "srcset", "/a 1x ,\n /b 2x", "/a 1x , /b 2x" },
+        { "imagesrcset", "/a 1x ,\n /b 2x", "/a 1x , /b 2x" },
+        { "ping", "/a \t /b", "/a /b" },
+        { "attributionsrc", "/a \t /b", "/a /b" },
+    };
+    for (String[] c : cases) {
+      List<String> seen = new ArrayList<>();
+      PolicyFactory f = new HtmlPolicyBuilder()
+          .allowElements("img")
+          .allowAttributes(c[0])
+              .matching((elementName, attributeName, value) -> {
+                seen.add(value);
+                return value;
+              })
+              .onElements("img")
+          .toFactory();
+      assertEquals(
+          "<img " + c[0] + "=\"" + c[2] + "\" />",
+          f.sanitize("<img " + c[0] + "=\" \n" + c[1] + "\t \">"));
+      assertEquals(Arrays.asList(c[1]), seen, c[0]);
+    }
+  }
+
+  /**
+   * Issue #555.  Only the first policy gets a trimmed value.  A later one gets
+   * what the one before it returned, also when factories are combined.
+   */
+  @Test
+  void testAUrlIsTrimmedOnlyBeforeTheFirstMatchingPolicy() {
+    for (boolean global : new boolean[] { false, true }) {
+      List<String> seen = new ArrayList<>();
+      PolicyFactory first = httpsLinks()
+          .allowAttributes("href").matching((elementName, name, value) -> {
+            seen.add(value);
+            return " " + value + " ";
+          }).onElements("a")
+          .toFactory();
+      HtmlPolicyBuilder.AttributeBuilder href = new HtmlPolicyBuilder()
+          .allowElements(global ? new String[0] : new String[] { "a" })
+          .allowAttributes("href").matching((elementName, name, value) -> {
+            seen.add(value);
+            return value;
+          });
+      PolicyFactory second =
+          (global ? href.globally() : href.onElements("a")).toFactory();
+      assertEquals(
+          "<a href=\"/p\">x</a>",
+          first.and(second).sanitize("<a href=\" /p \">x</a>"));
+      assertEquals(Arrays.asList("/p", " /p "), seen);
+    }
   }
 
   /**
@@ -926,11 +1030,15 @@ class HtmlPolicyBuilderTest {
    */
   @Test
   void testWhitespaceDoesNotCarryAStyleUrlPastItsPolicy() {
+    List<String> seen = new ArrayList<>();
     PolicyFactory f = new HtmlPolicyBuilder()
         .allowElements("p", "svg", "path")
         .allowStyling()
         .allowAttributes("fill").onElements("path")
-        .allowUrlsInStyles(NOT_BLOCKED)
+        .allowUrlsInStyles((elementName, attributeName, value) -> {
+          seen.add(value);
+          return NOT_BLOCKED.apply(elementName, attributeName, value);
+        })
         .allowUrlProtocols("https")
         .toFactory();
     for (String space : new String[] { " ", "\\20 ", "\\9 ", "\\a ", "\\d " }) {
@@ -941,10 +1049,14 @@ class HtmlPolicyBuilderTest {
             "<p>x</p>",
             f.sanitize(
                 "<p style=\"background-image:" + css + "\">x</p>"), css);
+        assertEquals(Arrays.asList("https://blocked.example/"), seen, css);
+        seen.clear();
       }
       assertEquals(
           "<svg><path></path></svg>",
           f.sanitize("<svg><path fill=\"url('" + url + "')\"></path></svg>"));
+      assertEquals(Arrays.asList("https://blocked.example/"), seen, url);
+      seen.clear();
     }
   }
 

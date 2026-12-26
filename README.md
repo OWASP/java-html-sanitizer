@@ -108,11 +108,12 @@ receives fixes.
 4. **Custom URL checks run before the protocol check.** Since `20260921.1`,
    `matching(...)` policies on URL attributes such as `href` can be given a
    `javascript:` URL. From `20260921.1` to `20261226.1` they also see any
-   spaces around the URL, so a check such as
-   `url.startsWith("https://blocked.example/")` can miss a URL with a space in
-   front. Trim the URL first in those releases. Later releases trim it for
-   you. Prefix checks also miss `HTTPS://`. It is safer to parse the URL and
-   allow only the schemes and hosts you expect.
+   spaces, tabs and line breaks around the URL, so a check such as
+   `url.startsWith("https://blocked.example/")` can miss a URL with one of
+   these in front. In those releases, check `url.trim()` instead. Releases
+   after `20261226.1` trim the URL for you. Prefix checks also miss
+   `HTTPS://`. It is safer to parse the URL and allow only the schemes and
+   hosts you expect.
    If a policy rewrites URLs, put a `FilterUrlByProtocolAttributePolicy`
    ahead of it, as the Javadoc of `matching` shows.
 5. Run your policies against representative HTML and compare the rendered
