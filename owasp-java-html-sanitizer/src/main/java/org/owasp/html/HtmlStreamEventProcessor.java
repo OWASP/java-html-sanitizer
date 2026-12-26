@@ -77,16 +77,15 @@ public interface HtmlStreamEventProcessor {
     }
 
     /**
-     * Like {@code compose(g, f)}, but leaves out of g each processor that is
-     * also a part of f, so that it runs only as often as f
-     * has it.
+     * Like {@code compose(g, f)}, but leaves out of f each processor that is
+     * also a part of g, so that adding f does not run it again.
      */
     static HtmlStreamEventProcessor composeWithoutRepeats(
         HtmlStreamEventProcessor g, HtmlStreamEventProcessor f) {
       if (g == IDENTITY) { return f; }
       if (f == IDENTITY) { return g; }
-      Set<HtmlStreamEventProcessor> partsOfF = partsOf(f);
-      return sink -> wrapInParts(g, partsOfF, f.wrap(sink));
+      Set<HtmlStreamEventProcessor> partsOfG = partsOf(g);
+      return sink -> g.wrap(wrapInParts(f, partsOfG, sink));
     }
 
     // The walks below use a stack of their own, since a builder can have any

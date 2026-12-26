@@ -5,15 +5,17 @@ Most recent at top.
     * A preprocessor from `withPreprocessor(...)` now also runs when you pass
       a policy from `HtmlPolicyBuilder.build(...)` or `PolicyFactory.apply(...)`
       to `HtmlSanitizer.sanitize`, which used to skip it without notice.
-      This includes a policy from `HtmlChangeReporter.getWrappedPolicy()`.  If
-      you pass that preprocessor as the third argument to make up for it, stop
-      doing so, but keep passing any other one.  The object that you gave to
-      `withPreprocessor` does not run an extra time if you still pass it, but
-      runs where the builder has it, after the others that you pass.  A new
-      object that does the same job does run as well.  If you wrap the policy
-      in a `Policy` of your own, the sanitizer still cannot see the
-      preprocessor, so do pass it as the third argument.  An `HtmlChangeListener` on these paths no longer
-      hears of what the preprocessor removes first.
+      This includes a policy from `HtmlChangeReporter.getWrappedPolicy()`.
+      If you pass that preprocessor as the third argument to make up for it,
+      your code works as before: what you pass runs first, and then those of
+      the policy's preprocessors that it does not include.  They are compared
+      as objects, so if you pass a new object that does the same job, both
+      run.  You can stop passing it, unless you combine it with another one
+      that has to run after it.
+      If you wrap the policy in a `Policy` of your own, the sanitizer still
+      cannot see the preprocessor, so do pass it as the third argument.
+      An `HtmlChangeListener` on these paths no longer hears of what the
+      preprocessor removes first.
     * The built-in URL, CSS and SVG checks now run after every custom
       attribute policy.  Before, a policy that implements
       `JoinableAttributePolicy`, or one from `CssSchema.toAttributePolicy` on

@@ -134,10 +134,9 @@ public final class HtmlSanitizer {
    *     Since the policy encapsulates its output buffer, this is not in the
    *     policy's TCB.
    *     It receives the events first.  The preprocessors that the policy
-   *     brings from its builder run after it.  One of those that is also given
-   *     here, alone or in a {@link HtmlStreamEventProcessor.Processors#compose
-   *     composition}, does not run an extra time.  It runs where the builder
-   *     has it.
+   *     brings from its builder run after it, except those that it already
+   *     includes: the same objects, alone or in a
+   *     {@link HtmlStreamEventProcessor.Processors#compose composition}.
    */
   public static void sanitize(
       @Nullable String html, final Policy policy,
