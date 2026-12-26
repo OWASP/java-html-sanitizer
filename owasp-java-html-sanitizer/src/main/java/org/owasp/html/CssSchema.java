@@ -532,7 +532,8 @@ public final class CssSchema {
    *
    * <p>If an element also gets a {@code style} policy from
    * {@link HtmlPolicyBuilder#allowStyling()}, this one runs first and the
-   * builder's vets what it returns, so a property has to pass both schemas.
+   * builder's vets the result, so a property has to pass both schemas unless
+   * another policy that runs in between rewrites the value.
    * {@code urlRewriter} likewise runs before the
    * {@link HtmlPolicyBuilder#allowUrlsInStyles} policy and the protocol
    * check, and each of them can drop the URL it returns.  It also receives

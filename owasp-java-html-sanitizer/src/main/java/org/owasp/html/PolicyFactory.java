@@ -195,7 +195,7 @@ public final class PolicyFactory
    * An element that a custom element policy renames to {@code a} gets the
    * {@code rel} values that the combined policy requires on {@code a}.  If
    * neither factory allows {@code a} itself, it gets those of the factories
-   * that have a custom policy for the element.
+   * that allow the element.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder

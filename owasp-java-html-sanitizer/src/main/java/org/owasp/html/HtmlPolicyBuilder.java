@@ -1096,18 +1096,16 @@ public class HtmlPolicyBuilder {
     // Implement requireRelsOnLinks & skip...
     for (Map.Entry<String, ElementPolicy> e : elPolicies.entrySet()) {
       boolean isLink = "a".equals(e.getKey());
-      // A custom policy can rename any other element to a.
-      if (isLink || !ElementPolicy.IDENTITY_ELEMENT_POLICY.equals(
-              e.getValue())) {
-        e.setValue(ElementPolicy.Util.join(
-            e.getValue(),
-            RelsOnLinksPolicy.create(
-                this.extraRelsForLinks != null
-                ? this.extraRelsForLinks : j8().setOf(),
-                this.skipRelsForLinks != null
-                ? this.skipRelsForLinks : j8().setOf(),
-                !isLink)));
-      }
+      // A custom policy, from here or from a factory joined later, can rename
+      // any other element to a.
+      e.setValue(ElementPolicy.Util.join(
+          e.getValue(),
+          RelsOnLinksPolicy.create(
+              this.extraRelsForLinks != null
+              ? this.extraRelsForLinks : j8().setOf(),
+              this.skipRelsForLinks != null
+              ? this.skipRelsForLinks : j8().setOf(),
+              !isLink)));
     }
 
     // Add guards on top of any custom policies.

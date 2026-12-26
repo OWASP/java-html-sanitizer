@@ -94,17 +94,15 @@ interface Joinable<T> {
       }
     }
 
-    private Set<T> joinGroups(Map<JoinStrategy<SJ>, Set<SJ>> groups) {
-      Set<T> results = new LinkedHashSet<>();
-      if (groups != null) {
-        groups.forEach((strategy, policies) -> {
-          SJ joined = policies.size() == 1
-              ? policies.iterator().next()
-              : strategy.join(policies);
-          results.add(Objects.requireNonNull(baseType.cast(joined)));
-        });
-      }
-      return results;
+    private void joinGroups(
+        Map<JoinStrategy<SJ>, Set<SJ>> groups, Set<? super T> results) {
+      if (groups == null) { return; }
+      groups.forEach((strategy, policies) -> {
+        SJ joined = policies.size() == 1
+            ? policies.iterator().next()
+            : strategy.join(policies);
+        results.add(Objects.requireNonNull(baseType.cast(joined)));
+      });
     }
 
     T join() {
@@ -112,8 +110,9 @@ interface Joinable<T> {
         return zeroValue;
       }
 
-      uniq.addAll(joinGroups(custom));
-      Set<T> last = joinGroups(guards);
+      joinGroups(custom, uniq);
+      Set<T> last = new LinkedHashSet<>();
+      joinGroups(guards, last);
       for (T guard : last) {
         uniq.remove(guard);  // A custom policy may equal a guard.
         uniq.add(guard);
