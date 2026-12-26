@@ -5,11 +5,13 @@ Most recent at top.
     * A preprocessor from `withPreprocessor(...)` now also runs when you pass
       a policy from `HtmlPolicyBuilder.build(...)` or `PolicyFactory.apply(...)`
       to `HtmlSanitizer.sanitize`, which used to skip it without notice.  If
-      you pass a preprocessor as the third argument to make up for that,
-      remove the argument.  Keeping it is harmless if it is the same object
-      that you gave to `withPreprocessor`, which still runs once; another
-      object that does the same job runs as well, before the policy's own.
-      If you wrap the policy in a `Policy` of your own, keep the argument.
+      you pass that preprocessor as the third argument to make up for it, stop
+      doing so, but keep passing any other one.  The object that you gave to
+      `withPreprocessor` does not run an extra time if you still pass it, but
+      runs where the builder has it, after the others that you pass.  A new
+      object that does the same job does run as well.  If you wrap the policy
+      in a `Policy` of your own, change nothing: the sanitizer cannot see the
+      preprocessor there.
     * The built-in URL, CSS and SVG checks now run after every custom
       attribute policy.  Before, a policy that implements
       `JoinableAttributePolicy`, or one from `CssSchema.toAttributePolicy` on
@@ -22,14 +24,16 @@ Most recent at top.
     * On `style`, a policy from `CssSchema.toAttributePolicy` now always runs
       before the builder's own CSS check.  The `allowUrlsInStyles` policy
       sees the URL that the function you gave to `toAttributePolicy` returns,
-      where it could see the original URL before.
+      where it could see the original URL before.  If it decides by the
+      original URL, for example by its host, make the same check in that
+      function.
     * The check on an SVG animation's `attributeName` also runs after custom
       policies now, so it checks the name that they return.  A custom policy
       now sees names that the check would reject, and may replace one with a
       name that the check allows.
     * After `and()`, an SVG animation can no longer change an attribute that
-      either policy limits with `matching(...)`, even on just one element, or
-      disallows globally.  `and()` does not keep a
+      either policy limits with `matching(...)`, even on just one element that
+      it allows, or disallows globally.  `and()` does not keep a
       `disallowAttributes(...).onElements(...)` if the other policy allows
       the attribute globally, so that alone does not stop an animation.
     * Links now also get their `rel` values when a custom element policy
@@ -39,7 +43,8 @@ Most recent at top.
       one factory can no longer run after the `rel` values are added.
     * `!important` with no allowed value in front of it, as in
       `position:!important`, no longer keeps the name of a CSS property that
-      the policy does not allow.
+      the policy does not allow.  `color:!important red`, which browsers
+      ignore, is now `color:red`.
     * Docs: the Javadoc of `allowStyling()` said that styled content cannot
       cover anything else on the page.  It can, for example with a very large
       `outline`.  The Javadoc now says so and recommends a container that
