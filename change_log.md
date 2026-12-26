@@ -1,7 +1,7 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
-  * Next release
+  * Release 20261226.1
     * `allowAttributes("style").onElements(...)` with neither
       `allowStyling` nor a `matching(...)` policy of your own now vets the
       CSS against `CssSchema.DEFAULT`, as `.globally()` does.  It used to
