@@ -37,7 +37,7 @@ compatibility shims. You only need the sanitizer dependency.
 
 Use [Maven Central](https://central.sonatype.com/artifact/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer) and pin an exact version.
 The examples below pin a release. The badge above shows the latest one on
-Maven Central, which can take a few hours to publish a new release.
+Maven Central, which can lag behind this page right after a release.
 
 ### Maven
 
@@ -88,34 +88,46 @@ Several published [vulnerabilities](docs/vulnerabilities.md) affect
 `20240325.1`, including the XSS in CVE-2025-66021. That release no longer
 receives fixes.
 
-1. Update the sanitizer version in your build. Remove any explicit
+1. Update to the latest release in your build. Remove any explicit
    `java8-shim` or `java10-shim` dependencies. Since `20260921.1` both
    ship inside the sanitizer JAR. Modular applications should import
    only the exported `org.owasp.html` package.
 2. **Breaking:** if your code imports `org.owasp.html.examples`, such as
-   `EbayPolicyExample`, it no longer compiles. Since `20260921.1` those
-   classes are not in the JAR. Copy the current version from
+   `EbayPolicyExample`, it no longer compiles, and code already compiled
+   against them fails at run time. Since `20260921.1` those classes are not
+   in the JAR. Copy the current version from
    [examples](examples/README.md) into your own source and adapt it.
 3. **Combined policies can allow more URLs.** Since `20260921.1`, when you
-   combine factories with `PolicyFactory.and`, one that allows no URL
-   protocols no longer blocks the absolute URLs that the other allows.
+   combine factories with `PolicyFactory.and`, one that never allowed a URL
+   protocol no longer blocks the absolute URLs that the other allows.
    `Sanitizers.LINKS.and(yours)` can now keep links that `20240325.1`
    dropped. If a factory must keep URLs relative, call
    `allowOnlyRelativeUrls()` on its builder.
-4. Check `matching(...)` policies on URL attributes such as `href`. Since
-   `20260921.1` they run before the URL protocol check and see the URL as
-   written, which can be a `javascript:` URL. A policy that rewrites URLs
-   must check the protocol itself.
+4. **Custom URL checks see the URL as written.** Since `20260921.1`,
+   `matching(...)` policies on URL attributes such as `href` run before the
+   URL protocol check, not after it. The URL can have spaces around it or be
+   a `javascript:` URL. A check such as `url.startsWith("https://blocked.example/")`
+   no longer matches a URL with a space in front, so trim the URL first.
+   If a policy rewrites URLs, put a `FilterUrlByProtocolAttributePolicy`
+   ahead of it, as the Javadoc of `matching` shows.
 5. Run your policies against representative HTML and compare the rendered
    output. Check links, lists, forms, tables and any SVG or MathML you
    allow. Test both the content you want to keep and what should be removed.
    Since `20260921.1`:
    * `Sanitizers.TABLES` also keeps valid `colspan`, `rowspan`, `headers` and
-     `scope` attributes, and `Sanitizers.IMAGES` keeps `loading`.
-   * Text that looks like a tag is removed from `style` and `script`
-     elements that a policy keeps.
+     `scope` attributes on cells, and `Sanitizers.IMAGES` keeps
+     `loading="lazy"` and `loading="eager"`.
+   * Text that looks like a tag is removed from HTML `style` and `script`
+     elements that a policy keeps. In SVG and MathML it is still escaped.
+   * Text in dropped elements such as `noscript` and `object` stays hidden
+     even when it is in a nested element, and `disallowTextIn` also applies
+     to elements that a policy drops or renames.
    * An `HtmlChangeListener` can receive different reports. For example,
      an element that a policy renames is no longer reported as discarded.
+
+   If you allow SVG, later releases also check URLs in `xlink:href` and in
+   attributes such as `fill`, limit which attributes an animation can change,
+   and drop `image` elements outside SVG and MathML.
 6. Check inline styles. Since `20261226.1`, `allowAttributes("style").onElements(...)`
    uses `CssSchema.DEFAULT` when you supply neither `allowStyling` nor a
    custom `matching(...)` policy. Properties and values outside that schema
@@ -136,7 +148,7 @@ See the [change log](change_log.md) for all intervening releases.
 **Only the latest release receives updates, including security fixes.**
 Check the [security policy](SECURITY.md) for the supported version and
 private reporting instructions. Do not open a public issue for a suspected
-bypass. In your report, include example input and what it does.
+vulnerability, whether a bypass or a denial of service. In your report, include example input and what it does.
 
 Watch [security advisories](https://github.com/OWASP/java-html-sanitizer/security/advisories)
 and [releases](https://github.com/OWASP/java-html-sanitizer/releases) for updates.

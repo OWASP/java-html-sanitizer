@@ -4,8 +4,9 @@ Most recent at top.
   * Next release
     * Docs: the README has Maven and Gradle examples, a Java compatibility
       table, the supported versions policy and a guide to upgrading from
-      20240325.1.  It now recommends pinned versions instead of version
-      ranges.  The release workflow keeps the README's versions current.
+      20240325.1.  The Maven guide recommends pinned versions, no longer
+      version ranges.  The release workflow keeps the README's installation
+      examples and Javadoc link current.
   * Release 20261226.1
     * `allowAttributes("style").onElements(...)` with neither
       `allowStyling` nor a `matching(...)` policy of your own now vets the

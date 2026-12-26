@@ -11,8 +11,7 @@ the latest source.
 Unless maven is managing your CLASSPATH for you, you need to add the
 `owasp-java-html-sanitizer` JAR.  It is the only one you need.
 
-Once you have your CLASSPATH set up correctly with the relevant JARs
-you should be able to add
+Once the JAR is on your CLASSPATH you should be able to add
 
 ```Java
 import org.owasp.html.HtmlPolicyBuilder;
