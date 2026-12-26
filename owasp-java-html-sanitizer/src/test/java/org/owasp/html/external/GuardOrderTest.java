@@ -18,7 +18,6 @@ import org.owasp.html.PolicyFactory;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.owasp.html.AttributePolicy.IDENTITY_ATTRIBUTE_POLICY;
 
@@ -129,14 +128,16 @@ class GuardOrderTest {
     PolicyFactory a = builder("svg", "set")
         .allowAttributes("width").globally()
         .allowAttributes("attributeName").matching((e, n, v) ->
-            "href".equals(v) ? "class" : v).onElements("set").toFactory();
+            "href".equals(v) ? "class" : "x".equals(v) ? "width"
+            : "y".equals(v) ? "height" : v).onElements("set").toFactory();
     PolicyFactory b = builder("svg", "set")
         .allowAttributes("height").globally()
         .allowAttributes("attributeName").onElements("set").toFactory();
     String input = "<svg><set attributeName='href'></set>"
-        + "<set attributeName='width'></set><set attributeName='height'></set></svg>";
+        + "<set attributeName='width'></set><set attributeName='height'></set>"
+        + "<set attributeName='x'></set><set attributeName='y'></set></svg>";
     String expected = "<svg><set attributeName=\"class\"></set>"
-        + "<set></set><set></set></svg>";
+        + "<set></set><set></set><set></set><set></set></svg>";
     assertEquals(expected, a.and(b).sanitize(input));
     assertEquals(expected, b.and(a).sanitize(input));
   }
@@ -169,6 +170,9 @@ class GuardOrderTest {
         .allowAttributes("fill").onElements("path")
         .allowUrlsInStyles(new Rewrite("javascript:alert(1)")).toFactory();
     String input = "<path fill='url(/ok)' style='background-image:url(/ok)'></path>";
+    assertEquals("<path fill=\"url(&#39;/ok&#39;)\""
+        + " style=\"background-image:url(&#39;/ok&#39;)\"></path>",
+        base.sanitize(input));
     for (PolicyFactory f : Arrays.asList(
         rewrite, base.and(rewrite), rewrite.and(base),
         base.and(rewrite).and(base), base.and(rewrite.and(base)))) {
@@ -204,7 +208,7 @@ class GuardOrderTest {
   }
 
   @Test
-  void customStrategiesStayInOrderAndJoinAfterTrimming() {
+  void customPoliciesRunInOrderAfterTrimmingAndBeforeTheGuard() {
     Strategy combine = new Strategy() {
       public JoinableAttributePolicy join(
           Iterable<? extends JoinableAttributePolicy> policies) {
@@ -264,10 +268,66 @@ class GuardOrderTest {
       }
     };
     AttributePolicy rewrite = new Rewrite(v -> "position:fixed", collision);
-    for (AttributePolicy policy : Arrays.asList(
-        AttributePolicy.Util.join(style, rewrite),
-        AttributePolicy.Util.join(rewrite, style))) {
-      assertNull(policy.apply("a", "style", "color:red"));
+    PolicyFactory plain = builder("a").allowAttributes("style").onElements("a")
+        .toFactory();
+    PolicyFactory f = builder("a").allowAttributes("style").matching(rewrite)
+        .onElements("a").toFactory();
+    for (PolicyFactory g : Arrays.asList(f, plain.and(f), f.and(plain))) {
+      assertEquals("<a></a>", g.sanitize("<a style='color:red'></a>"));
     }
+  }
+
+  /**
+   * An application can attach the policy for {@code style} itself, even where
+   * it does not belong.  It is then one of the custom policies.
+   */
+  @Test
+  void guardsCheckWhatAnApplicationsOwnCssPolicyProduces() {
+    for (AttributePolicy css : Arrays.asList(
+        CssSchema.DEFAULT.toAttributePolicy(),
+        CssSchema.DEFAULT.toAttributePolicy(u -> u))) {
+      for (String name : new String[] {
+          "href", "ping", "srcset", "fill", "attributeName" }) {
+        PolicyFactory plain = builder("a").allowAttributes(name)
+            .onElements("a").toFactory();
+        PolicyFactory f = builder("a").allowAttributes(name).matching(css)
+            .onElements("a").toFactory();
+        String input = "<a " + name + "='/a;color:red'></a>";
+        assertEquals("color:red", css.apply("a", name, "/a;color:red"));
+        for (PolicyFactory g : Arrays.asList(f, plain.and(f), f.and(plain))) {
+          assertEquals("<a></a>", g.sanitize(input), name);
+        }
+      }
+    }
+  }
+
+  @Test
+  void aStrategyThatReturnsACssPolicyCannotHideTheGuard() {
+    JoinableAttributePolicy css =
+        (JoinableAttributePolicy) CssSchema.DEFAULT.toAttributePolicy();
+    Strategy toCss = policies -> css;
+    PolicyFactory a = builder("a").allowAttributes("style")
+        .matching(new Rewrite(v -> v, toCss)).matching(css)
+        .onElements("a").toFactory();
+    PolicyFactory b = builder("a").allowAttributes("style")
+        .matching(new Rewrite(v -> v, toCss))
+        .matching(new Rewrite("position:fixed")).matching(css)
+        .onElements("a").toFactory();
+    String input = "<a style='color:red'></a>";
+    assertEquals("<a style=\"color:red\"></a>", a.sanitize(input));
+    for (PolicyFactory f : Arrays.asList(b, a.and(b), b.and(a))) {
+      assertEquals("<a></a>", f.sanitize(input));
+    }
+  }
+
+  @Test
+  void anApplicationsCssPolicyKeepsItsPlaceAmongItsJoinablePolicies() {
+    AttributePolicy css = CssSchema.withProperties(Arrays.asList("color"))
+        .toAttributePolicy();
+    AttributePolicy exact = new Rewrite(
+        v -> "color:red".equals(v) ? "color:blue" : null, FIRST);
+    AttributePolicy joined = AttributePolicy.Util.join(css, exact);
+    assertEquals("color:blue",
+        joined.apply("a", "style", "color:red;width:1px"));
   }
 }
