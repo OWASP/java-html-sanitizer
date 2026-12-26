@@ -3,7 +3,9 @@
 package org.owasp.html.external;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.api.Test;
@@ -12,6 +14,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.owasp.html.AttributePolicy;
 import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
 import org.owasp.html.CssSchema;
+import org.owasp.html.ElementPolicy;
 import org.owasp.html.ElementPolicy.JoinableElementPolicy;
 import org.owasp.html.HtmlPolicyBuilder;
 import org.owasp.html.PolicyFactory;
@@ -205,6 +208,73 @@ class GuardOrderTest {
       assertEquals("<a href=\"/ok\" target=\"w\" rel=\"noopener noreferrer\">x</a>",
           f.sanitize("<a href='/ok'>x</a>"));
     }
+  }
+
+  /**
+   * An element policy may write a name in any case.  The renderer writes it
+   * in lower case, and of two attributes with one name a browser keeps the
+   * first.
+   */
+  @Test
+  void linkGuardReadsNamesInAnyCase() {
+    String[][] cases = {
+        { "href", "/ok", "TARGET", "w", "",
+          "<a href=\"/ok\" target=\"w\" rel=\"nofollow noopener noreferrer\">" },
+        { "href", "/ok", "REL", "ugc", " target='w'",
+          "<a href=\"/ok\" target=\"w\" rel=\"ugc nofollow noopener noreferrer\">" },
+        { "HREF", "/ok", "Target", "w", " data-x='1'",
+          "<a href=\"/ok\" target=\"w\" rel=\"nofollow noopener noreferrer\">" },
+    };
+    for (String[] c : cases) {
+      ElementPolicy add = (name, attrs) -> {
+        if (!attrs.contains("href")) { attrs.add(c[0]); attrs.add(c[1]); }
+        attrs.add(c[2]);
+        attrs.add(c[3]);
+        return name;
+      };
+      PolicyFactory f = builder("a").allowElements(add, "a")
+          .allowAttributes("href", "target").onElements("a")
+          .requireRelsOnLinks("nofollow").toFactory();
+      String href = "HREF".equals(c[0]) ? "" : " href='/ok'";
+      assertRels(c[5], f.sanitize("<a" + href + c[4] + ">x</a>"));
+    }
+  }
+
+  @Test
+  void linkGuardAppliesToAnElementRenamedToALink() {
+    ElementPolicy rename = (name, attrs) -> "a";
+    PolicyFactory f = new HtmlPolicyBuilder().allowElements("a", "b")
+        .allowElements(rename, "span")
+        .allowElements((name, attrs) -> name, "area")
+        .allowAttributes("href", "target").globally()
+        .requireRelsOnLinks("nofollow").toFactory();
+    PolicyFactory other = new HtmlPolicyBuilder().allowElements("span", "i")
+        .toFactory();
+    for (PolicyFactory g : Arrays.asList(f, f.and(other), other.and(f))) {
+      for (String name : new String[] { "a", "span" }) {
+        assertRels(
+            "<a href=\"/ok\" target=\"w\" rel=\"nofollow noopener noreferrer\">",
+            g.sanitize("<" + name + " href='/ok' target='w'>x</" + name + ">"));
+      }
+      // Not links once all policies have run, so nothing is added.
+      assertEquals("<b href=\"/ok\" target=\"w\">x</b>",
+          g.sanitize("<b href='/ok' target='w'>x</b>"));
+      assertEquals("<area href=\"/ok\" target=\"w\" />",
+          g.sanitize("<area href='/ok' target='w'>"));
+    }
+  }
+
+  /** Compares start tags with the rel values in any order. */
+  private static void assertRels(String expectedTag, String html) {
+    String tag = html.substring(0, html.indexOf('>') + 1);
+    int rel = expectedTag.indexOf("rel=\"") + 5;
+    assertEquals(expectedTag.substring(0, rel), tag.substring(0, rel));
+    assertEquals(rels(expectedTag, rel), rels(tag, rel));
+  }
+
+  private static Set<String> rels(String tag, int start) {
+    String values = tag.substring(start, tag.length() - 2);
+    return new HashSet<>(Arrays.asList(values.split(" ")));
   }
 
   @Test
