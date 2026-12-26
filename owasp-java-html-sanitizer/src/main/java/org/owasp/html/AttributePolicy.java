@@ -62,10 +62,13 @@ import org.owasp.html.Joinable.JoinHelper;
   public static final class Util {
 
     /**
-     * Applies the policies in order, stopping at the first rejection.
+     * An attribute policy equivalent to applying all the given policies in
+     * order, failing early if any of them fails.
+     * <p>
      * Joinable policies run after ordinary policies, grouped by join
      * strategy in order of first occurrence.  Built-in guards are grouped
-     * separately and run last.
+     * separately and run last.  A policy from
+     * {@link CssSchema#toAttributePolicy()} counts as a built-in guard.
      */
     @CheckReturnValue
     public static final AttributePolicy join(AttributePolicy... policies) {

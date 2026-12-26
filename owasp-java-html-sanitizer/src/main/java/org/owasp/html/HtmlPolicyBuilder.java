@@ -1254,9 +1254,11 @@ public class HtmlPolicyBuilder {
     /**
      * Filters and/or transforms the attribute values
      * allowed by later {@code allow*} calls.
-     * Multiple calls to {@code matching} combine policies as described by
-     * {@link AttributePolicy.Util#join}.  Each policy sees the value after
-     * any transformation by the previous policy.
+     * Multiple calls to {@code matching} are combined so that the policies
+     * receive the value in order, each seeing the value after any
+     * transformation by a previous policy.  A
+     * {@link AttributePolicy.JoinableAttributePolicy} runs after the ordinary
+     * ones; see {@link AttributePolicy.Util#join}.
      * <p>
      * On a URL attribute such as {@code href} or {@code src}, the protocol
      * guard built from {@link HtmlPolicyBuilder#allowUrlProtocols} runs after

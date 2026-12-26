@@ -4,8 +4,13 @@ Most recent at top.
   * Next release
     * Built-in URL, CSS and SVG presentation checks now run after custom
       policies even when those policies implement `JoinableAttributePolicy`.
+      Such a policy used to run after the check, so a URL it returned was
+      not vetted.  It now sees the value before the check, as every other
+      `matching(...)` policy does, and a URL it returns is dropped unless
+      `allowUrlProtocols` allows it.
       When you combine factories with `and()`, links also get the required
       `rel` values if a `JoinableElementPolicy` adds a `target`.
+      Applications that implement neither interface are not affected.
     * When a custom policy rewrites an SVG animation's `attributeName`,
       the sanitizer now checks that the animation may change the attribute
       named by the new value.
