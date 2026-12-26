@@ -129,7 +129,7 @@ class PreprocessorTest {
   }
 
   @Test
-  void anExplicitPreprocessorAmongSeveralRunsOnce() {
+  void explicitPreprocessorsRunAsGivenAndOnlyMissingOnesAreAdded() {
     HtmlStreamEventProcessor p = marker("1");
     HtmlStreamEventProcessor q = marker("2");
     HtmlStreamEventProcessor other = marker("0");
@@ -140,13 +140,15 @@ class PreprocessorTest {
             .allowElements("b").withPreprocessor(q).toFactory());
     Map<HtmlStreamEventProcessor, String> expected = new LinkedHashMap<>();
     expected.put(p, "<b>x12</b>");
-    expected.put(q, "<b>x12</b>");
+    expected.put(q, "<b>x21</b>");
     expected.put(HtmlStreamEventProcessor.Processors.compose(p, q),
         "<b>x12</b>");
     expected.put(HtmlStreamEventProcessor.Processors.compose(q, p),
-        "<b>x12</b>");
+        "<b>x21</b>");
     expected.put(HtmlStreamEventProcessor.Processors.compose(p, other),
-        "<b>x012</b>");
+        "<b>x102</b>");
+    expected.put(HtmlStreamEventProcessor.Processors.compose(p, p),
+        "<b>x112</b>");
     expected.put(marker("1"), "<b>x112</b>");
     StringBuilder out = new StringBuilder();
     for (PolicyFactory f : Arrays.asList(builder, joined)) {
@@ -160,6 +162,32 @@ class PreprocessorTest {
         assertEquals(output, out.toString());
       });
     }
+  }
+
+  /** Upgrading must not move a check ahead of what it has to check. */
+  @Test
+  void anExplicitCheckStillRunsAfterTheBuildersOwnPreprocessor() {
+    HtmlStreamEventProcessor dropFirstLine =
+        sink -> new HtmlStreamEventReceiverWrapper(sink) {
+          @Override
+          public void text(String text) {
+            underlying.text(text.substring(text.indexOf('\n') + 1));
+          }
+        };
+    HtmlStreamEventProcessor vet =
+        sink -> new HtmlStreamEventReceiverWrapper(sink) {
+          @Override
+          public void text(String text) {
+            if (text.startsWith("ok")) { underlying.text(text); }
+          }
+        };
+    StringBuilder out = new StringBuilder();
+    HtmlSanitizer.sanitize(
+        "<script>ok()\nalert(1)</script>",
+        new HtmlPolicyBuilder().allowElements("script").allowTextIn("script")
+            .withPreprocessor(dropFirstLine).build(renderer(out)),
+        HtmlStreamEventProcessor.Processors.compose(dropFirstLine, vet));
+    assertEquals("<script></script>", out.toString());
   }
 
   @Test

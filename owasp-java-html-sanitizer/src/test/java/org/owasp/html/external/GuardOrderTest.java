@@ -20,6 +20,7 @@ import org.owasp.html.CssSchema;
 import org.owasp.html.ElementPolicy;
 import org.owasp.html.ElementPolicy.JoinableElementPolicy;
 import org.owasp.html.Handler;
+import org.owasp.html.HtmlChangeListener;
 import org.owasp.html.HtmlPolicyBuilder;
 import org.owasp.html.HtmlSanitizer;
 import org.owasp.html.HtmlStreamRenderer;
@@ -297,6 +298,30 @@ class GuardOrderTest {
             f.sanitize(input));
       }
     }
+  }
+
+  /** A policy can return any case, and a listener takes another path. */
+  @Test
+  void linkGuardAppliesToANameInAnyCaseAndWithAListener() {
+    PolicyFactory f = new HtmlPolicyBuilder().allowElements("a")
+        .requireRelsOnLinks("nofollow").toFactory()
+        .and(new HtmlPolicyBuilder()
+            .allowElements((name, attrs) -> "A", "span")
+            .allowAttributes("href").onElements("span").toFactory());
+    String input = "<span href='/ok' id='x'>x</span>";
+    String expected = "<a href=\"/ok\" rel=\"nofollow\">x</a>";
+    assertEquals(expected, f.sanitize(input));
+    assertEquals(expected, f.sanitize(
+        input, new HtmlChangeListener<Object>() {
+          public void discardedTag(Object context, String elementName) {
+            throw new AssertionError(elementName);
+          }
+
+          public void discardedAttributes(
+              Object context, String tagName, String... attributeNames) {
+            assertEquals(Arrays.asList("id"), Arrays.asList(attributeNames));
+          }
+        }, null));
   }
 
   /** The factory that requires the rels may know nothing of the renaming. */
