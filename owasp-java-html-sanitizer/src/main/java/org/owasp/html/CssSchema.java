@@ -493,8 +493,10 @@ public final class CssSchema {
    * {@link HtmlPolicyBuilder#allowUrlsInStyles(AttributePolicy)} or
    * {@link HtmlPolicyBuilder#allowUrlProtocols(String...)}.  That wiring
    * happens only inside the {@code style} attribute guard that
-   * {@link HtmlPolicyBuilder#allowStyling()} installs, and it cannot see a
-   * policy handed to {@code matching}.  Rather than let URLs through
+   * {@link HtmlPolicyBuilder} installs itself, for
+   * {@link HtmlPolicyBuilder#allowStyling()} or for a {@code style} attribute
+   * allowed with no policy of your own, and it cannot see a policy handed to
+   * {@code matching}.  Rather than let URLs through
    * unvetted, this variant drops them all; use
    * {@link #toAttributePolicy(Function)} to vet them yourself.
    *

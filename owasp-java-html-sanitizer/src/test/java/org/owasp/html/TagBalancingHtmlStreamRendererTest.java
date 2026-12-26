@@ -462,9 +462,9 @@ class TagBalancingHtmlStreamRendererTest {
     }
   }
 
-  /** The form-pointer reset pair also stays within the nesting limit. */
+  /** A form that ends inside its table stays open around it at the limit. */
   @Test
-  void testFormPointerResetPairRespectsTheNestingLimit() {
+  void testFormEndedInsideItsTableAtTheNestingLimit() {
     assertEquals(
         "<form><table><tbody></tbody></table></form>",
         renderBalancedEvents(3, "form", "table", "tbody", "/form"));

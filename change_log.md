@@ -1,6 +1,90 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
+  * Next release
+    * `allowAttributes("style").onElements(...)` with neither
+      `allowStyling` nor a `matching(...)` policy of your own now vets the
+      CSS against `CssSchema.DEFAULT`, as `.globally()` does.  It used to
+      pass the value through unchanged.  The CSS is now rewritten, properties
+      outside that schema, such as `display` and `position`, are dropped, and
+      so is every `url(...)` unless the policy calls `allowUrlsInStyles`;
+      absolute URLs also need `allowUrlProtocols`.  Values the schema does
+      not allow, such as `var(...)`, are dropped too.  When nothing is left,
+      the `style` attribute goes, and with it the tags of an `a`, `font`,
+      `img`, `input` or `span` that has no other attribute, unless
+      `allowWithoutAttributes` names it; their content stays, so text that
+      `<span style="display:none">` hid is shown.  To allow more properties
+      on these elements only, pass
+      `CssSchema.union(CssSchema.DEFAULT, extra).toAttributePolicy()` to
+      `matching`.  That drops every `url(...)`; to keep some, pass
+      `toAttributePolicy` a function that vets them.  To allow them on every
+      element instead, call
+      `allowStyling(CssSchema.union(CssSchema.DEFAULT, extra))`, which
+      follows the two URL settings above.  GHSA-5595-6v3p-453q.
+    * `PolicyFactory.and` can keep less CSS because of that.  A factory that
+      allows `style` with a bare `onElements` now counts as using
+      `CssSchema.DEFAULT` and its own URL settings, so on those elements the
+      combined policy keeps only what these and any style policy of the
+      other factory both allow.
+    * A form no longer takes in the part of the page that follows the
+      sanitized output.  A form end tag, or a second form, inside a table in
+      a form made the output hold an empty `<form></form>` there, and a
+      browser then ignored the end tag of the form around the table: with a
+      policy that allows `form` and table elements, later fields and buttons
+      of the page belonged to the form from the input.  The end tag of an
+      SVG or MathML form inside an HTML form, or of an SVG or MathML form or
+      template inside an HTML template, could do the same.
+      GHSA-hfjw-hcgj-385x.
+    * To do that, some form markup now changes.  A table in a form no longer
+      holds an empty form, except in a `template`, where it does no harm.
+      Sometimes the input ends a form that the output has to keep open, as
+      with a `</form>` inside its table.  A later form then closes that one
+      first, with any table in it, so one table can come out as two.  It is
+      dropped instead if it starts in a table, outside that table's cells and
+      captions, or if an element policy made it from another element.  As
+      before, outside a `template`, a form inside one that the input has not
+      ended is dropped.  SVG and MathML forms and templates that could cause
+      the same problem are dropped and their content is kept.  A change
+      listener is told what is dropped.
+    * An `object`, `applet` or `marquee` in the output no longer makes a link
+      or other formatting element wrap what follows the output.  With a
+      policy that allows these and table elements, a browser could close one
+      without its end tag.  A link around it, in the output or in the page,
+      then did not see its own end tag, and the browser reopened it around
+      the rest of the page.  GHSA-fxg9-3c4x-hx6v.
+    * To do that, table elements and `template`s are now sometimes dropped
+      inside an `object`, `applet` or `marquee`.  This applies for the rest
+      of the input once the output holds a `template`, or a table element
+      out of place: a `table` in another table but not in a cell or caption,
+      or any other table element with no table around it, or with a cell,
+      caption, `object`, `applet`, `marquee`, `svg` or `math` between it and
+      the table.  One that would be the first of these, inside an `object`,
+      `applet` or `marquee`, is dropped too.  The text of dropped cells runs
+      together as text of the `object`, and is dropped if the policy
+      disallows text there.  A `template` in one of these is always dropped,
+      so whatever the policy keeps of its content is no longer inert.
+      Tables in an `object` are otherwise kept.
+    * Text that a preprocessor or other caller supplies can no longer end a
+      kept element such as `title` early from inside a `style` in it.  A `<`
+      followed by a form feed stayed in the text, because whitespace after a
+      `<` starts no tag, but the renderer elides the form feed.  The same held for a
+      form feed, or another character the renderer elides, between a `<` and
+      a tag that is removed from the text.  Parsed HTML holds no such
+      character by then and was not affected.  GHSA-w86w-3vj4-3qcv.
+    * An attribute or element policy that runs out of stack rejects the
+      attribute or element, instead of letting a `StackOverflowError` out of
+      `sanitize()`.  Java matches a repeated group such as `(?:a|b)*` by
+      recursion, so any use of such a pattern in `matching(...)` could.  The
+      eBay example had one, which failed at about 3,000 characters of `alt`
+      text, and no longer recurses.
+    * A table part inside an element that the policy renames to a list no
+      longer runs the tag balancer out of stack.  With `template` renamed to
+      `ul` and `g` allowed, `<template><g><col>` let a `StackOverflowError`
+      out of `sanitize()`, in every release since 20260921.1.
+    * A caller that drives the policy from `PolicyFactory.apply` itself, and
+      so without the nesting limit of `sanitize`, no longer takes quadratic
+      time for many `form` start tags in deeply nested elements, or many
+      `input` or `select` start tags in many open cells.
   * Release 20261223.1
     * Many unclosed `svg` or `math` tags that the policy does not allow no
       longer make later `li` tags take time quadratic in the input.  Each

@@ -44,11 +44,14 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
+import javax.annotation.Nullable;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.owasp.shim.Java8Shim.j8;
 
@@ -1036,6 +1039,60 @@ class HtmlPolicyBuilderTest {
   }
 
   /**
+   * A caller that drives the policy itself has no tag balancer in front of
+   * it and so no nesting limit.  What a start tag is judged by must not be
+   * looked for among all the open elements each time, which took minutes
+   * here.  Each shape takes well under a second now.
+   */
+  @Test
+  void testManyStartTagsInDeepOutputAreLinear() {
+    final int n = 100000;
+    final PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements(
+            "div", "svg", "object", "table", "tr", "td", "form", "template",
+            "input", "select")
+        .allowElements((name, attrs) -> "template", "section")
+        .allowWithoutAttributes("input", "object")
+        .toFactory();
+    String[][] shapes = {
+        // What is open first, what is then nested, and the start tags.
+        { "", "div", "table", "td", "form", "template" },
+        { "", "svg", "table", "td", "form", "template" },
+        { "", "object", "table", "td", "form", "template" },
+        { "", "td", "table", "td", "form", "template", "input", "select" },
+        { "template", "div", "table", "td", "form", "template" },
+        // The browser's context in the template is not known.
+        { "section svg", "div", "form", "template" },
+        { "section svg section", "div", "form", "template" },
+    };
+    for (String[] shape : shapes) {
+      for (int i = 2; i < shape.length; ++i) {
+        final String inner = shape[i];
+        final StringBuilder sb = new StringBuilder();
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+          HtmlSanitizer.Policy p = policy.apply(
+              HtmlStreamRenderer.create(sb, Handler.DO_NOTHING));
+          p.openDocument();
+          for (String name : shape[0].split(" ")) {
+            if (!name.isEmpty()) { p.openTag(name, new ArrayList<>()); }
+          }
+          for (int k = 0; k < n; ++k) {
+            p.openTag(shape[1], new ArrayList<>());
+          }
+          for (int k = 0; k < n; ++k) {
+            p.openTag(inner, new ArrayList<>());
+            p.closeTag(inner);
+          }
+          p.closeDocument();
+        }, Arrays.toString(shape) + " " + inner);
+        int first = sb.indexOf("<" + shape[1] + ">");
+        assertTrue(first >= 0 && sb.lastIndexOf("</" + shape[1] + ">") > first,
+            inner);
+      }
+    }
+  }
+
+  /**
    * Checks duplicate removal against a plain model on many random tags:
    * the first copy of each allowed name is kept, in input order, and every
    * later copy is dropped.  The names share first letters, include names
@@ -1707,14 +1764,14 @@ class HtmlPolicyBuilderTest {
         .allowAttributes("style").onElements("div");
 
     PolicyFactory allowPolicy = sharedPolicyBuilder.toFactory();
-    assertEquals("<div style=\"display:node\">Some Text</div>",
-        allowPolicy.sanitize("<div style=\"display:node\">Some Text</div>"));
+    assertEquals("<div style=\"color:red\">Some Text</div>",
+        allowPolicy.sanitize("<div style=\"color:red\">Some Text</div>"));
 
     PolicyFactory disallowTextPolicy =
         sharedPolicyBuilder.disallowTextIn("div").toFactory();
-    assertEquals("<div style=\"display:node\"></div>",
+    assertEquals("<div style=\"color:red\"></div>",
         disallowTextPolicy.sanitize(
-            "<div style=\"display:node\">Some Text</div>"));
+            "<div style=\"color:red\">Some Text</div>"));
   }
 
   @Test
@@ -1725,15 +1782,256 @@ class HtmlPolicyBuilderTest {
 
     PolicyFactory allowPolicy = sharedPolicyBuilder.toFactory();
     assertEquals(
-        "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>",
+        "<p style=\"color:red\">Some</p><div style=\"color:red\">Text</div>",
             allowPolicy.sanitize(
-                "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>"));
+                "<p style=\"color:red\">Some</p><div style=\"color:red\">Text</div>"));
 
     PolicyFactory disallowTextPolicy =
         sharedPolicyBuilder.disallowAttributes("style").onElements("p").toFactory();
-    assertEquals("<p>Some</p><div style=\"display:node\">Text</div>",
+    assertEquals("<p>Some</p><div style=\"color:red\">Text</div>",
         disallowTextPolicy.sanitize(
-            "<p style=\"display:node\">Some</p><div style=\"display:node\">Text</div>"));
+            "<p style=\"color:red\">Some</p><div style=\"color:red\">Text</div>"));
+  }
+
+  /**
+   * A style attribute allowed on some elements is vetted like one allowed
+   * globally when neither a schema nor a policy of the author's vets it.
+   */
+  @Test
+  void testStyleOnElementsWithoutASchemaIsVetted() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("div", "p")
+        .allowAttributes("style").onElements("div")
+        .allowOnlyRelativeUrls()
+        .toFactory();
+    String[][] cases = {
+        { "color:red", " style=\"color:red\"" },
+        { "position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999",
+          " style=\"width:100%;height:100%\"" },
+        { "background:url(https://attacker.example/x)", "" },
+        { "background-image:url(/local.png)", "" },
+        { "display:none", "" },
+        { "behavior:url(x.htc);-moz-binding:url(x.xml#x)", "" },
+        { "width:expression(alert(1))", "" },
+        { "}</style><script>alert(1)</script>", "" },
+    };
+    for (String[] c : cases) {
+      assertEquals(
+          "<div" + c[1] + ">x</div><p>y</p>",
+          p.sanitize("<div style=\"" + c[0] + "\">x</div>"
+                     + "<p style=\"" + c[0] + "\">y</p>"),
+          c[0]);
+    }
+  }
+
+  /** A schema or policy the author names is used in place of the default. */
+  @Test
+  void testStyleOnElementsKeepsTheAuthorsOwnVetting() {
+    String html = "<div style=\"display:none;color:red\">x</div>";
+    CssSchema display = CssSchema.withProperties(Arrays.asList("display"));
+    assertEquals(
+        "<div style=\"display:none\">x</div>",
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style").onElements("div")
+            .allowStyling(display).toFactory().sanitize(html));
+    assertEquals(
+        "<div style=\"display:none\">x</div>",
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style").matching(display.toAttributePolicy())
+            .onElements("div").toFactory().sanitize(html));
+    assertEquals(
+        html,
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style")
+            .matching(Pattern.compile("display:none;color:red"))
+            .onElements("div").toFactory().sanitize(html));
+  }
+
+  /** URLs in a style with no schema still need allowUrlsInStyles. */
+  @Test
+  void testStyleOnElementsWithoutASchemaVetsUrls() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("div")
+        .allowAttributes("style").onElements("div")
+        .allowUrlsInStyles(AttributePolicy.IDENTITY_ATTRIBUTE_POLICY)
+        .allowUrlProtocols("https")
+        .toFactory();
+    assertEquals(
+        "<div style=\"background-image:url(&#39;https://example.com/i&#39;)\">"
+        + "x</div><div>y</div>",
+        p.sanitize(
+            "<div style=\"background-image:url(https://example.com/i)\">x</div>"
+            + "<div style=\"background-image:url(javascript:alert%281%29)\">y"
+            + "</div>"));
+  }
+
+  /** A pattern that runs out of stack on a long value rejects the value. */
+  @Test
+  void testPatternThatRecursesRejectsLongValues() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("span")
+        .allowAttributes("class").matching(Pattern.compile("(?:[a-z]|-|_| )*"))
+        .onElements("span")
+        .toFactory();
+    assertEquals(
+        "<span class=\"a-b c\">x</span>",
+        p.sanitize("<span class=\"a-b c\">x</span>"));
+    char[] longValue = new char[1 << 20];
+    Arrays.fill(longValue, 'a');
+    // A span left without attributes is dropped too.
+    assertEquals(
+        "x",
+        p.sanitize("<span class=\"" + new String(longValue) + "\">x</span>"));
+  }
+
+  /** However the author's policy comes to recurse, the value is rejected. */
+  @Test
+  void testAttributePolicyThatRunsOutOfStackRejectsTheValue() {
+    Pattern recursive = Pattern.compile("(?:[a-z]|-|_| )*");
+    char[] chars = new char[1 << 20];
+    Arrays.fill(chars, 'a');
+    String longValue = new String(chars);
+    AttributePolicy matcher = (elementName, attributeName, value) ->
+        recursive.matcher(value).matches() ? value : null;
+
+    PolicyFactory[] titles = {
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("title").matching(recursive.asPredicate())
+            .onElements("div").toFactory(),
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("title").matching(matcher)
+            .onElements("div").toFactory(),
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("title").matching(matcher)
+            .globally().toFactory(),
+    };
+    for (PolicyFactory p : titles) {
+      assertEquals(
+          "<div title=\"ab\">x</div>",
+          p.sanitize("<div title=\"ab\">x</div>"));
+      List<String> discarded = new ArrayList<>();
+      assertEquals(
+          "<div>x</div><div title=\"b\">y</div>",
+          p.sanitize(
+              "<div title=\"" + longValue + "\">x</div>"
+              + "<div title=\"b\">y</div>",
+              new HtmlChangeListener<List<String>>() {
+                public void discardedTag(List<String> out, String name) {
+                  out.add("<" + name + ">");
+                }
+
+                public void discardedAttributes(
+                    List<String> out, String tagName, String... names) {
+                  out.add(tagName + " " + String.join(" ", names));
+                }
+              },
+              discarded));
+      assertEquals(Arrays.asList("div title"), discarded);
+    }
+
+    PolicyFactory urls = new HtmlPolicyBuilder()
+        .allowElements("div")
+        .allowAttributes("style").onElements("div")
+        .allowUrlsInStyles(matcher)
+        .toFactory();
+    assertEquals(
+        "<div>x</div>",
+        urls.sanitize(
+            "<div style=\"background-image:url(" + longValue + ")\">x</div>"));
+    // That value is too long to reach the author's policy.  This one does.
+    int[] calls = new int[1];
+    AttributePolicy recursing = new AttributePolicy() {
+      public @Nullable String apply(
+          String elementName, String attributeName, String value) {
+        ++calls[0];
+        return apply(elementName, attributeName, value);
+      }
+    };
+    PolicyFactory[] recursingUrls = {
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowAttributes("style").onElements("div")
+            .allowUrlProtocols("https").allowUrlsInStyles(recursing)
+            .toFactory(),
+        new HtmlPolicyBuilder().allowElements("div")
+            .allowStyling()
+            .allowUrlProtocols("https").allowUrlsInStyles(recursing)
+            .toFactory(),
+    };
+    for (PolicyFactory p : recursingUrls) {
+      calls[0] = 0;
+      assertEquals(
+          "<div>x</div><div style=\"color:red\">y</div>",
+          p.sanitize(
+              "<div style=\"background-image:url(https://e.com/a)\">x</div>"
+              + "<div style=\"color:red\">y</div>"));
+      assertTrue(calls[0] > 1);
+    }
+
+    PolicyFactory element = new HtmlPolicyBuilder()
+        .allowElements(
+            (name, attrs) -> attrs.stream().allMatch(
+                s -> recursive.matcher(s).matches()) ? name : null,
+            "div")
+        .allowAttributes("title").onElements("div")
+        .toFactory();
+    assertEquals(
+        "x<div title=\"b\">y</div>",
+        element.sanitize(
+            "<div title=\"" + longValue + "\">x</div>"
+            + "<div title=\"b\">y</div>"));
+  }
+
+  /**
+   * The renderer elides a form feed, so a {@code <} before one, in the text
+   * of an element written as it is, must not wait for a name to follow it.
+   */
+  @Test
+  void testElidedSpaceDoesNotHideATagInLiteralText() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("title", "style")
+        .allowTextIn("title", "style")
+        .toFactory();
+    for (String gap : new String[] {
+        "\f", "\f\f", "\0", "\u000b", "\f\0", "\ufffe", "\ud800", "\u007f",
+        "",
+    }) {
+      String[][] chunkings = {
+          { "<" + gap + "/title", ">", "<" + gap + "img src=x onerror=f() ",
+            ">" },
+          { "<", gap + "/title", ">", "<", gap, "img src=x onerror=f() ", ">" },
+          { "<" + gap, "/title>", "<" + gap, "img src=x onerror=f() >" },
+          { "<" + gap + "/title><" + gap + "img src=x onerror=f() >" },
+          // A dropped tag between the '<' and the rest.
+          { "<" + gap + "<b>/title><" + gap + "<b>img src=x onerror=f() >" },
+          { "<" + gap + "<b>", "/title>", "<" + gap + "<b>",
+            "img src=x onerror=f() >" },
+          { "</" + gap + "<b>title><" + gap + "i<b>mg src=x onerror=f() >" },
+          { "<" + gap + "/" + gap + "ti" + gap + "<b>tle>" },
+          { "<" + gap + "img<b> src=x onerror=f() >" },
+          { "<" + gap + "<" + gap + "<b>/title>" },
+      };
+      for (String[] chunks : chunkings) {
+        StringBuilder sb = new StringBuilder();
+        HtmlSanitizer.Policy policy = p.apply(
+            HtmlStreamRenderer.create(sb, Handler.DO_NOTHING));
+        policy.openDocument();
+        policy.openTag("title", new ArrayList<>());
+        policy.openTag("style", new ArrayList<>());
+        for (String chunk : chunks) { policy.text(chunk); }
+        policy.closeTag("style");
+        policy.closeTag("title");
+        policy.closeDocument();
+        String out = sb.toString();
+        String message = Arrays.toString(chunks) + " gave " + out;
+        assertFalse(out.contains("<img"), message);
+        assertTrue(out.endsWith("</style></title>"), message);
+        assertEquals(
+            out.lastIndexOf("</title"), out.indexOf("</title"), message);
+      }
+    }
+    // A space that the output keeps still lets the '<' stay.
+    assertEquals(
+        "<style>a < b</style>", p.sanitize("<style>a < b</style>"));
   }
 
   @Test

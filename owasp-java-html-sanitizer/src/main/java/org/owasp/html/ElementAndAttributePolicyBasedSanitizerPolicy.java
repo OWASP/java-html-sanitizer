@@ -173,6 +173,35 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private final IntVector formScopeOutputEntries = new IntVector();
   /**
+   * Indices into {@link #openElementStack} of the output names that a start
+   * tag of a table part, form, template or form control is judged by, one
+   * index for each kind, innermost last.  A caller may drive this policy
+   * without the tag balancer and so without its nesting limit, and a walk of
+   * the open elements at each start tag would then be quadratic.
+   */
+  private final IntVector tablePartOutputEntries = new IntVector();
+  /** The same for what {@link #putsMarkerOnFormattingList} names. */
+  private final IntVector markerOutputEntries = new IntVector();
+  /** The same for svg and math. */
+  private final IntVector foreignRootOutputEntries = new IntVector();
+  /** The same for formatting elements. */
+  private final IntVector formattingOutputEntries = new IntVector();
+  /** The same for forms, in any namespace. */
+  private final IntVector formOutputEntries = new IntVector();
+  /** The same for templates, in any namespace. */
+  private final IntVector templateOutputEntries = new IntVector();
+  /** The same for templates that are HTML elements. */
+  private final IntVector htmlTemplateOutputEntries = new IntVector();
+  /** The same for selects that are HTML elements. */
+  private final IntVector htmlSelectOutputEntries = new IntVector();
+  /** Every index of entries on {@link #openElementStack}. */
+  private final IntVector[] outputEntryIndexes = {
+    emittedOutputEntries, tableScopeOutputEntries, formScopeOutputEntries,
+    tablePartOutputEntries, markerOutputEntries, foreignRootOutputEntries,
+    formattingOutputEntries, formOutputEntries, templateOutputEntries,
+    htmlTemplateOutputEntries, htmlSelectOutputEntries,
+  };
+  /**
    * Bit {@code k} is the value {@link #skipText} had before the {@code k}-th
    * element on {@link #openElementStack} was pushed, so that popping back to
    * {@code k} elements restores it.
@@ -288,8 +317,16 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private transient boolean skippedLastTagAsAttributeless;
 
+  /**
+   * Whether the output holds something that can make a browser close a table
+   * cell or a table that the output still has open: a template, or a misplaced
+   * table part, such as one in an svg in a cell.
+   */
+  private transient boolean tablesMayNotNest;
+
   public void openDocument() {
     skipText = false;
+    tablesMayNotNest = false;
     inKeptLiteralElement = false;
     suppressOutputAndContent = false;
     inKeptCdataElement = false;
@@ -316,9 +353,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     openElementStack.clear();
     // Not cleared, which takes as long as the largest it has been.
     openInputNameCounts = new HashMap<>();
-    emittedOutputEntries.clear();
-    tableScopeOutputEntries.clear();
-    formScopeOutputEntries.clear();
+    for (IntVector index : outputEntryIndexes) { index.clear(); }
     skipTextBeforeOpen.clear();
     inKeptLiteralBeforeOpen.clear();
     suppressOutputAndContentBeforeOpen.clear();
@@ -340,9 +375,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     openElementStack.clear();
     // Not cleared, which takes as long as the largest it has been.
     openInputNameCounts = new HashMap<>();
-    emittedOutputEntries.clear();
-    tableScopeOutputEntries.clear();
-    formScopeOutputEntries.clear();
+    for (IntVector index : outputEntryIndexes) { index.clear(); }
     skipTextBeforeOpen.clear();
     inKeptLiteralBeforeOpen.clear();
     suppressOutputAndContentBeforeOpen.clear();
@@ -399,14 +432,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   public boolean hasOpenHtmlOutputSelect() {
-    for (int k = tableScopeOutputEntries.size(); --k >= 0;) {
-      int i = tableScopeOutputEntries.get(k);
-      if (outputElementInForeignContent.get(i / 2)) { continue; }
-      String adjustedElementName = openElementStack.get(i);
-      if ("template".equals(adjustedElementName)) { return false; }
-      if ("select".equals(adjustedElementName)) { return true; }
-    }
-    return false;
+    // A retained HTML template bounds the scope of the select below it.
+    return innermost(htmlSelectOutputEntries)
+        > innermost(htmlTemplateOutputEntries);
   }
 
   public boolean hasOpenHtmlOutputListItem() {
@@ -542,9 +570,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     removeBitAt(inKeptCdataBeforeOpen, depth, depthCount);
     removeBitAt(inForeignContentBeforeOpen, depth, depthCount);
     removeBitAt(outputElementInForeignContent, depth, depthCount);
-    shiftIndexedEntriesDown(emittedOutputEntries, inputIndex);
-    shiftIndexedEntriesDown(tableScopeOutputEntries, inputIndex);
-    shiftIndexedEntriesDown(formScopeOutputEntries, inputIndex);
+    for (IntVector index : outputEntryIndexes) {
+      shiftIndexedEntriesDown(index, inputIndex);
+    }
     if (depth == depthCount - 1) {
       skipText = outerSkipText;
     } else {
@@ -590,29 +618,15 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   public boolean retireOutputSelectForHtmlStart() {
     inputSelectRetiredForLastOpenTag = false;
-    // The logical stack also contains every dropped unknown element and is
-    // not depth-bounded.  The indexed output entries keep this check bounded
-    // by the emitted depth when no select is open.
-    for (int k = tableScopeOutputEntries.size(); --k >= 0;) {
-      int i = tableScopeOutputEntries.get(k);
-      if (outputElementInForeignContent.get(i / 2)) { continue; }
-      String adjustedElementName = openElementStack.get(i);
-      if ("template".equals(adjustedElementName)) {
-        // A retained HTML template bounds the scope of the select below it.
-        return false;
-      }
-      if ("select".equals(adjustedElementName)) {
-        int inputNameIndex = i - 1;
-        if ("select".equals(openElementStack.get(inputNameIndex))) {
-          closeStackFromInputIndex(inputNameIndex);
-          inputSelectRetiredForLastOpenTag = true;
-        } else {
-          retireOutputSuffixKeepingLogical(inputNameIndex);
-        }
-        return true;
-      }
+    if (!hasOpenHtmlOutputSelect()) { return false; }
+    int inputNameIndex = innermost(htmlSelectOutputEntries) - 1;
+    if ("select".equals(openElementStack.get(inputNameIndex))) {
+      closeStackFromInputIndex(inputNameIndex);
+      inputSelectRetiredForLastOpenTag = true;
+    } else {
+      retireOutputSuffixKeepingLogical(inputNameIndex);
     }
-    return false;
+    return true;
   }
 
   public boolean retireOutputTableForForm(boolean allowInputTable) {
@@ -750,25 +764,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   public void discardPreparedFormStart() {
     clearPreparedFormStart();
-  }
-
-  public boolean clearFormPointerWithBalancedPair() {
-    if (!outputForeignContent.formElementPointerIsSet()
-        || hasOpenOutputTemplateBelow(openElementStack.size())
-        || !outputFormIsBlockedByTableScope()) {
-      return false;
-    }
-    List<String> noAttrs = new ArrayList<>();
-    // The start is ignored because the pointer is set.  Its matching end tag
-    // clears that pointer without removing the form below the table from the
-    // browser's stack.  Sending both events keeps arbitrary output receivers
-    // balanced, and no new DOM element is created.
-    processOutputStartTag("form", noAttrs, false);
-    out.openTag("form", noAttrs);
-    processOutputEndTag("form");
-    out.closeTag("form");
-    outputForeignContent.clearFormElementPointer();
-    return true;
   }
 
   public boolean isOutputInForeignContent() {
@@ -957,7 +952,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * <p>
    * Text arrives in chunks whose boundaries fall anywhere, so each chunk has
    * to be safe on its own.  A {@code <} with no {@code >} after it in the
-   * chunk therefore goes, unless HTML whitespace follows it: a later chunk
+   * chunk therefore goes, unless HTML whitespace that the renderer keeps
+   * follows it: a later chunk
    * could otherwise complete it into an end tag, or into a start tag that
    * the element's own end tag then closes for a browser already reading
    * markup, whereas no browser state starts a tag at {@code <} followed by
@@ -1054,9 +1050,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     }
     // The rest holds no tag.  A '<' in it stays if a '>' follows it in this
     // chunk, since it opened no tag and nothing after it can change that,
-    // or if HTML whitespace follows it, which starts no tag in any browser
-    // state.  Otherwise it is left dangling, and a later chunk could
-    // complete it, so it goes.
+    // or if HTML whitespace that the output keeps follows it, which starts no
+    // tag in any browser state.  A form feed is whitespace too, but the
+    // renderer elides it.  Otherwise it is left dangling, and a later chunk
+    // could complete it, so it goes.
     int lastGt = text.lastIndexOf('>');
     if (pos < len) {
       runInputStart = pos;
@@ -1065,7 +1062,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     for (int c = pos; c < len; ++c) {
       char ch = text.charAt(c);
       if (ch != '<' || c < lastGt
-          || (c + 1 < len && Strings.isHtmlSpace(text.charAt(c + 1)))) {
+          || (c + 1 < len && isKeptHtmlSpace(text.charAt(c + 1)))) {
         result.append(ch);
       } else {
         recordDroppedRange(c, c + 1);
@@ -1165,6 +1162,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     return -1;  // The chunk ends inside the name, so no '>' follows it.
   }
 
+  /** True for HTML whitespace that is still there in the output. */
+  private static boolean isKeptHtmlSpace(char ch) {
+    return Strings.isHtmlSpace(ch) && !Encoding.isPossiblyElidedCodeunit(ch);
+  }
+
   /** True if a tag name can start with {@code ch}. */
   private static boolean isTagNameStart(char ch) {
     return ('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z');
@@ -1190,6 +1192,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * output can hold one, and in it only a {@code <} that a name follows, or
    * that the output ends before the name: a {@code <} before anything else
    * opens no tag however the text goes on, so {@code <3} and {@code < b} stay.
+   * A character the renderer elides is no part of the output, so the run goes
+   * on across it and what a {@code <} opens is judged without it: the form
+   * feed in {@code <}, a form feed, {@code <b>/noscript>} hides nothing.
    * The run is read from the right, since what a {@code <} opens depends on
    * what survives after it, as the second {@code <} of {@code <<b} shows.
    * What follows one never changes once it has been read, so each is read
@@ -1219,8 +1224,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         recordDroppedRange(lessThan, lessThan + 1);
       } else {
         result.setCharAt(--w, ch);
-        afterThat = after;
-        after = ch;
+        if (!Encoding.isPossiblyElidedCodeunit(ch)) {
+          afterThat = after;
+          after = ch;
+        }
       }
     }
     result.delete(regionStart, w);
@@ -1238,14 +1245,18 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   /**
-   * Stands for the end of the output in {@link #startsTagName}.  No character
-   * of a run that can end in an unfinished tag is this one.
+   * Stands for the end of the output in {@link #startsTagName}.  The renderer
+   * elides this character, so it is never one that survives there.
    */
   private static final char NOTHING = '\0';
 
-  /** True if {@code ch} can be part of a tag that the output ends inside. */
+  /**
+   * True if {@code ch} can be part of a tag that the output ends inside, or
+   * lie in one without being there once it is rendered.
+   */
   private static boolean isTagRunChar(char ch) {
-    return ch == '<' || ch == '/' || isTagNameChar(ch);
+    return ch == '<' || ch == '/' || isTagNameChar(ch)
+        || Encoding.isPossiblyElidedCodeunit(ch);
   }
 
   /**
@@ -1569,13 +1580,15 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           }
           return;
         }
-        if (mode == OpenTagMode.NORMAL
-            && outputFormStartWouldBeIgnored(adjustedElementName, attrs)) {
-          // An element policy can introduce a form where the input parser has
-          // no form start to ignore.  Do not serialize a start/end pair that a
-          // browser would instead interpret as an ignored start followed by an
-          // end that clears the existing pointer.
+        if ((modeEmitsOutput(mode) || mode == OpenTagMode.REOPENED_TABLE)
+            && (endTagCouldExposeOpenForm(adjustedElementName, attrs)
+                || couldLeaveFormattingMarker(adjustedElementName))) {
           deferOpenTag(elementName);
+          if (mode == OpenTagMode.EMIT_SUPPRESS_SUBTREE
+              && !HtmlTextEscapingMode.isVoidElement(elementName)) {
+            suppressOutputAndContent = true;
+            skipText = true;
+          }
           return;
         }
         if (mode == OpenTagMode.REOPENED_TABLE
@@ -1736,14 +1749,108 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         : suppressOutputAndContent;
   }
 
-  /** Whether the browser would ignore this policy-produced form start. */
-  private boolean outputFormStartWouldBeIgnored(
+  /**
+   * Whether the end tag of this form or template could reach a browser where
+   * it clears the pointer to an HTML form that stays open.  That form's own
+   * end tag is then ignored, and it takes in whatever follows the sanitized
+   * output.  Such an element is dropped and its content kept.
+   * <p>
+   * While the pointer is set a browser ignores another HTML form start, but
+   * not its end tag.  An SVG or MathML form is no better: an HTML start tag,
+   * or a stray end tag after one, can make a browser leave the foreign
+   * content while the output still has it open, and the browser then reads
+   * the end tag under HTML rules.  That of an SVG or MathML template closes
+   * an HTML template in the same way, which exposes a form outside it to the
+   * next form end tag.
+   */
+  private boolean endTagCouldExposeOpenForm(
       String adjustedElementName, List<String> attrs) {
-    return "form".equals(adjustedElementName)
-        && outputForeignContent.formElementPointerIsSet()
-        && !outputForeignContent.startTagUsesForeignContentRules(
-            adjustedElementName, attrs)
-        && !hasOpenOutputTemplateBelow(openElementStack.size());
+    boolean isForm = "form".equals(adjustedElementName);
+    if (!isForm && !"template".equals(adjustedElementName)) { return false; }
+    if (!hasOpenOutputTemplateBelow(openElementStack.size())) {
+      return isForm && outputForeignContent.formElementPointerIsSet();
+    }
+    // Inside an HTML template there is no form pointer.
+    HtmlSanitizer.ForeignContentContext templateContext =
+        currentOutputTemplateForeignContent();
+    if (templateContext != null
+        && templateContext.startTagUsesForeignContentRules(
+            adjustedElementName, attrs)) {
+      return true;
+    }
+    // With an svg or math open and the context unknown, as in a template that
+    // an element policy made of another element, the template around this
+    // element may be SVG or MathML in the browser, and so may a template
+    // here.  A form is then not shielded from the ones around it, and the end
+    // tag of a template can close the wrong one, which also strands a
+    // formatting element open around both.  Where that svg or math is in the
+    // innermost template, the end tag can close this template early, and what
+    // comes later in it, such as two nested forms, is then outside it.
+    return (templateContext == null || templateContext.isUnknown())
+        && !foreignRootOutputEntries.isEmpty()
+        && (outputForeignContent.formElementPointerIsSet()
+            || !formOutputEntries.isEmpty()
+            || (!isForm
+                && (!formattingOutputEntries.isEmpty()
+                    || innermost(foreignRootOutputEntries)
+                        > innermost(templateOutputEntries))));
+  }
+
+  /**
+   * Whether this start tag could make a browser pop an object, applet or
+   * marquee without its end tag.  These put a marker on the browser's list of
+   * formatting elements, which only their own end tag takes off.  A marker
+   * left behind hides the formatting elements before it from their end tags,
+   * so that a link or a bold, in the output or around it in the page, is
+   * reconstructed around whatever follows.  This is about one in the output,
+   * not one that the page may have around the output.
+   * <p>
+   * Only a table part, or the end tag of a template, pops one of them, and
+   * none does while tables nest in a browser as they do in the output.  Once
+   * that is in doubt, no table part or template is added inside an object,
+   * applet or marquee, whatever else a browser may have open.
+   */
+  private boolean couldLeaveFormattingMarker(String adjustedElementName) {
+    boolean isTemplate = "template".equalsIgnoreCase(adjustedElementName);
+    if (!isTemplate && !isHtmlTablePart(adjustedElementName)) { return false; }
+    if (!tablesMayNotNest && !isTemplate
+        && !isMisplacedTablePart(adjustedElementName)) {
+      return false;
+    }
+    if (!markerOutputEntries.isEmpty()) { return true; }
+    // This one is kept, so from here on it can close what is around it.
+    tablesMayNotNest = true;
+    return false;
+  }
+
+  /**
+   * Whether a browser could close what is around this table part, or ignore
+   * it: a table in a table but in no cell or caption of it, or another part
+   * in no table at all, or with no table between it and a cell, caption,
+   * object, applet, marquee, svg or math.
+   * The balancer supplies what is missing, so this takes a policy that drops
+   * or renames elements, or SVG or MathML.  A cell in an svg is not an HTML
+   * one, but its end tag is read as one if the browser has left the svg.
+   */
+  private boolean isMisplacedTablePart(String adjustedElementName) {
+    boolean isTable = "table".equalsIgnoreCase(adjustedElementName);
+    int tablePart = innermost(tablePartOutputEntries);
+    if (!isTable
+        && (innermost(markerOutputEntries) > tablePart
+            || innermost(foreignRootOutputEntries) > tablePart)) {
+      return true;
+    }
+    if (tablePart < 0) { return !isTable; }
+    String openName = openElementStack.get(tablePart);
+    boolean inCell = "td".equalsIgnoreCase(openName)
+        || "th".equalsIgnoreCase(openName)
+        || "caption".equalsIgnoreCase(openName);
+    return isTable != inCell;
+  }
+
+  private static boolean putsMarkerOnFormattingList(String name) {
+    return HtmlSanitizer.ACTIVE_FORMATTING_MARKER_ELEMENT_NAMES
+        .contains(name);
   }
 
   private void clearPreparedFormStart() {
@@ -1826,9 +1933,17 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         String value = read.next();
         AttributePolicy attrPolicy
             = policies.attrPolicies.get(name);
-        String adjustedValue = attrPolicy != null
-            ? attrPolicy.apply(elementName, name, value)
-            : null;
+        String adjustedValue;
+        try {
+          adjustedValue = attrPolicy != null
+              ? attrPolicy.apply(elementName, name, value)
+              : null;
+        } catch (StackOverflowError ex) {
+          // A policy of the author's can recurse for each character of the
+          // value, as java.util.regex does for each repetition of a group.
+          // What a policy did not allow is not allowed.
+          adjustedValue = null;
+        }
         if (adjustedValue == null) {
           reportDiscardedAttribute(name, value);
         } else {
@@ -1845,7 +1960,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       // are unique.
       removeDuplicateAttributes(attrs);
 
-      adjustedElementName = policies.elPolicy.apply(elementName, attrs);
+      try {
+        adjustedElementName = policies.elPolicy.apply(elementName, attrs);
+      } catch (StackOverflowError ex) {
+        // As for an attribute policy.
+        adjustedElementName = null;
+      }
       if (adjustedElementName != null) {
         // Judge the element under the name the output will carry.  The
         // library's renderer writes xmp, listing and plaintext as pre, and
@@ -2035,6 +2155,13 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
             outputElementForLastOpenTagUsedForeignContentRules)) {
       formScopeOutputEntries.add(openElementStack.size() - 1);
     }
+    if (!outputElementForLastOpenTagUsedForeignContentRules) {
+      if ("template".equals(adjustedElementName)) {
+        htmlTemplateOutputEntries.add(openElementStack.size() - 1);
+      } else if ("select".equals(adjustedElementName)) {
+        htmlSelectOutputEntries.add(openElementStack.size() - 1);
+      }
+    }
     out.openTag(adjustedElementName, attrs);
     ++outputNestingDepth;
     outputContainerElementName = adjustedElementName;
@@ -2091,33 +2218,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     }
   }
 
-  /** Whether an emitted template remains below {@code stackIndex}. */
+  /** Whether an emitted HTML template remains below {@code stackIndex}. */
   private boolean hasOpenOutputTemplateBelow(int stackIndex) {
-    for (int k = 0, n = emittedOutputEntries.size(); k < n; ++k) {
-      int i = emittedOutputEntries.get(k);
-      if (i >= stackIndex) { break; }
-      if (!outputElementInForeignContent.get(i / 2)
-          && "template".equals(openElementStack.get(i))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** Whether an emitted table keeps the output pointer's form out of scope. */
-  private boolean outputFormIsBlockedByTableScope() {
-    boolean sawTable = false;
-    for (int k = emittedOutputEntries.size(); --k >= 0;) {
-      int i = emittedOutputEntries.get(k);
-      if (outputElementInForeignContent.get(i / 2)) { continue; }
-      String adjustedElementName = openElementStack.get(i);
-      if ("table".equals(adjustedElementName)) {
-        sawTable = true;
-      } else if ("form".equals(adjustedElementName)) {
-        return sawTable;
-      }
-    }
-    return false;
+    return !htmlTemplateOutputEntries.isEmpty()
+        && htmlTemplateOutputEntries.get(0) < stackIndex;
   }
 
   void deferOpenTag(String elementName) {
@@ -2148,9 +2252,28 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     openElementStack.add(adjustedElementName);
     ++openInputNameCounts.computeIfAbsent(elementName, name -> new int[1])[0];
     if (adjustedElementName != null) {
-      emittedOutputEntries.add(openElementStack.size() - 1);
+      int index = openElementStack.size() - 1;
+      emittedOutputEntries.add(index);
       if (isTableScopeOutputName(adjustedElementName)) {
-        tableScopeOutputEntries.add(openElementStack.size() - 1);
+        tableScopeOutputEntries.add(index);
+      }
+      if (isHtmlTablePart(adjustedElementName)) {
+        tablePartOutputEntries.add(index);
+      }
+      if (putsMarkerOnFormattingList(adjustedElementName)) {
+        markerOutputEntries.add(index);
+      }
+      if ("svg".equals(adjustedElementName)
+          || "math".equals(adjustedElementName)) {
+        foreignRootOutputEntries.add(index);
+      }
+      if (HtmlSanitizer.FORMATTING_ELEMENT_NAMES.contains(
+              adjustedElementName)) {
+        formattingOutputEntries.add(index);
+      }
+      if ("form".equals(adjustedElementName)) { formOutputEntries.add(index); }
+      if ("template".equals(adjustedElementName)) {
+        templateOutputEntries.add(index);
       }
     }
   }
@@ -2196,18 +2319,14 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   /** Drops the indexed output entries at or above {@code stackIndex}. */
   private void forgetIndexedOutputEntriesFrom(int stackIndex) {
-    while (!emittedOutputEntries.isEmpty()
-        && emittedOutputEntries.getLast() >= stackIndex) {
-      emittedOutputEntries.removeLast();
+    for (IntVector index : outputEntryIndexes) {
+      while (innermost(index) >= stackIndex) { index.removeLast(); }
     }
-    while (!tableScopeOutputEntries.isEmpty()
-        && tableScopeOutputEntries.getLast() >= stackIndex) {
-      tableScopeOutputEntries.removeLast();
-    }
-    while (!formScopeOutputEntries.isEmpty()
-        && formScopeOutputEntries.getLast() >= stackIndex) {
-      formScopeOutputEntries.removeLast();
-    }
+  }
+
+  /** The last of the indexed entries, or -1 if there is none. */
+  private static int innermost(IntVector index) {
+    return index.isEmpty() ? -1 : index.getLast();
   }
 
   /**

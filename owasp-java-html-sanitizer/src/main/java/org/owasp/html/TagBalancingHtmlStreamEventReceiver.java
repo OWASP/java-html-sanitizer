@@ -200,13 +200,12 @@ public class TagBalancingHtmlStreamEventReceiver
    * marked stack entry even though the pointer remains set.
    */
   private final BitSet formPointerTargets = new BitSet();
-  /** Stacked output forms whose form pointer was cleared without popping. */
-  private final BitSet clearedFormPointerTargets = new BitSet();
   /**
-   * A subset of {@link #clearedFormPointerTargets} whose corresponding output
-   * pointer could not yet be cleared without changing the output tree.
+   * Stacked output forms whose form pointer the input cleared without popping
+   * them.  The output keeps its pointer, so that the form's own end tag still
+   * closes it, and the form is closed before a later one is emitted.
    */
-  private final BitSet staleOutputFormPointerTargets = new BitSet();
+  private final BitSet clearedFormPointerTargets = new BitSet();
   private final IntVector toResumeInReverse = new IntVector();
   /** Parallel flags: formatting queued by the list-item-start walk. */
   private final IntVector resumeOnlyOutsideRawText = new IntVector();
@@ -543,12 +542,6 @@ public class TagBalancingHtmlStreamEventReceiver
     void prepareOutputForHtmlStart(
         String adjustedElementName, List<String> attrs);
 
-    /**
-     * Clears an output form pointer while table scope keeps its form element
-     * on the browser stack, using a balanced pair whose start is ignored.
-     */
-    boolean clearFormPointerWithBalancedPair();
-
     /** Closes an output table while preserving its logical descendants. */
     boolean retireOutputTableForForm(boolean allowInputTable);
 
@@ -756,7 +749,6 @@ public class TagBalancingHtmlStreamEventReceiver
     outputElementsStartForeignContent.clear();
     formPointerTargets.clear();
     clearedFormPointerTargets.clear();
-    staleOutputFormPointerTargets.clear();
     pushedOut.clear();
     impliedInputTables.clear();
     outputlessImpliedSelects.clear();
@@ -1346,6 +1338,7 @@ public class TagBalancingHtmlStreamEventReceiver
             if (usesForeignContentRules) {
               stackForeignFormWithoutOutput(startSerial);
             }
+            reportDroppedStartTag(canonElementName);
             return;
           }
         }
@@ -1436,7 +1429,6 @@ public class TagBalancingHtmlStreamEventReceiver
             stackIndex, outputElementIndex != NO_OUTPUT_ELEMENT
                 && lastOutputElementStartsForeignContent(canonElementName));
         clearedFormPointerTargets.clear(stackIndex);
-        staleOutputFormPointerTargets.clear(stackIndex);
         impliedInputTables.clear(stackIndex);
         outputlessImpliedSelects.clear(stackIndex);
         if (elIndex == TABLE_TAG
@@ -1635,7 +1627,6 @@ public class TagBalancingHtmlStreamEventReceiver
     outputElementsStartForeignContent.clear(stackIndex);
     formPointerTargets.clear(stackIndex);
     clearedFormPointerTargets.clear(stackIndex);
-    staleOutputFormPointerTargets.clear(stackIndex);
     pushedOut.clear(stackIndex);
     impliedInputTables.clear(stackIndex);
     outputlessImpliedSelects.clear(stackIndex);
@@ -1657,7 +1648,6 @@ public class TagBalancingHtmlStreamEventReceiver
     outputElementsStartForeignContent.clear(stackIndex);
     formPointerTargets.clear(stackIndex);
     clearedFormPointerTargets.clear(stackIndex);
-    staleOutputFormPointerTargets.clear(stackIndex);
     pushedOut.clear(stackIndex);
     impliedInputTables.clear(stackIndex);
     outputlessImpliedSelects.clear(stackIndex);
@@ -1682,7 +1672,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsStartForeignContent.clear(i);
       formPointerTargets.clear(i);
       clearedFormPointerTargets.clear(i);
-      staleOutputFormPointerTargets.clear(i);
       pushedOut.clear(i);
       impliedInputTables.clear(i);
       outputlessImpliedSelects.clear(i);
@@ -1927,7 +1916,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsInForeignContent.clear(i);
       outputElementsStartForeignContent.clear(i);
       clearedFormPointerTargets.clear(i);
-      staleOutputFormPointerTargets.clear(i);
       pushedMappedTemplateOutputOpen.clear(i);
     }
   }
@@ -2003,7 +1991,6 @@ public class TagBalancingHtmlStreamEventReceiver
     outputElementsInForeignContent.clear(tableContext);
     outputElementsStartForeignContent.clear(tableContext);
     clearedFormPointerTargets.clear(tableContext);
-    staleOutputFormPointerTargets.clear(tableContext);
     outputTableUnavailable.set(tableContext);
   }
 
@@ -2419,6 +2406,7 @@ public class TagBalancingHtmlStreamEventReceiver
       int elIndex, boolean resumeFormatting,
       boolean impliedTableEscapesSyntheticSelect, int foreignRootBoundary,
       boolean mayCloseOpenListItem) {
+    int stackDepthAtStart = openElements.size();
     boolean mayOpenAtNestingLimit = true;
     boolean retiredFormattingForImplicitOutputTable = false;
     if (elIndex == HtmlElementTables.TEXT_NODE
@@ -2756,7 +2744,6 @@ public class TagBalancingHtmlStreamEventReceiver
                       METADATA.canonNameForIndex(impliedElIndex)));
           formPointerTargets.clear(stackIndex);
           clearedFormPointerTargets.clear(stackIndex);
-          staleOutputFormPointerTargets.clear(stackIndex);
           impliedInputTables.set(stackIndex, impliedElIndex == TABLE_TAG);
           outputlessImpliedSelects.set(
               stackIndex, outputlessImpliedSelect);
@@ -2794,7 +2781,8 @@ public class TagBalancingHtmlStreamEventReceiver
       // Close the container, and with it anything put in front of a table
       // it holds, from the top down.
       closedPreexistingContainer |=
-          container < stackDepthBeforeImpliedElements;
+          container < stackDepthAtStart
+          && container < stackDepthBeforeImpliedElements;
       forgetListOutputContextsFrom(container);
       for (int i = openElements.size(); --i >= container;) {
         int unclosed = openElements.get(i);
@@ -2815,7 +2803,6 @@ public class TagBalancingHtmlStreamEventReceiver
         outputElementsStartForeignContent.clear(i);
         formPointerTargets.clear(i);
         clearedFormPointerTargets.clear(i);
-        staleOutputFormPointerTargets.clear(i);
         pushedOut.clear(i);
         impliedInputTables.clear(i);
         outputlessImpliedSelects.clear(i);
@@ -2832,7 +2819,11 @@ public class TagBalancingHtmlStreamEventReceiver
     // Closing a container can uncover a context that needs a different
     // implied path.  For example, after a thead closes for a col, the table
     // below it needs to imply a colgroup.  Re-run preparation from that new
-    // top before resuming formatting elements.
+    // top before resuming formatting elements.  Only a run that
+    // leaves the stack shorter than it found it may start another, so that
+    // the runs end.  A container that this run opened itself, as the item of
+    // a list that has to hold a table, does not count: at the nesting limit
+    // the next run would open and close it again.
     if (closedPreexistingContainer) {
       mayOpenAtNestingLimit &= prepareForContent(
           elIndex, false, impliedTableEscapesSyntheticSelect,
@@ -2934,7 +2925,6 @@ public class TagBalancingHtmlStreamEventReceiver
                     METADATA.canonNameForIndex(toResume)));
         formPointerTargets.clear(stackIndex);
         clearedFormPointerTargets.clear(stackIndex);
-        staleOutputFormPointerTargets.clear(stackIndex);
         impliedInputTables.clear(stackIndex);
         outputlessImpliedSelects.clear(stackIndex);
         resumed = true;
@@ -3211,7 +3201,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsInForeignContent.clear(i);
       outputElementsStartForeignContent.clear(i);
       clearedFormPointerTargets.clear(i);
-      staleOutputFormPointerTargets.clear(i);
       pushedMappedTemplateOutputOpen.clear(i);
     }
   }
@@ -3260,8 +3249,6 @@ public class TagBalancingHtmlStreamEventReceiver
       formPointerTargets.set(destination, formPointerTargets.get(source));
       clearedFormPointerTargets.set(
           destination, clearedFormPointerTargets.get(source));
-      staleOutputFormPointerTargets.set(
-          destination, staleOutputFormPointerTargets.get(source));
       pushedOut.set(destination);
       impliedInputTables.set(destination, impliedInputTables.get(source));
       outputlessImpliedSelects.set(
@@ -3287,7 +3274,6 @@ public class TagBalancingHtmlStreamEventReceiver
     outputElementsStartForeignContent.clear(destination, oldSize);
     formPointerTargets.clear(destination, oldSize);
     clearedFormPointerTargets.clear(destination, oldSize);
-    staleOutputFormPointerTargets.clear(destination, oldSize);
     pushedOut.clear(destination, oldSize);
     impliedInputTables.clear(destination, oldSize);
     outputlessImpliedSelects.clear(destination, oldSize);
@@ -3669,7 +3655,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsStartForeignContent.clear(i);
       formPointerTargets.clear(i);
       clearedFormPointerTargets.clear(i);
-      staleOutputFormPointerTargets.clear(i);
       pushedOut.clear(i);
       impliedInputTables.clear(i);
       outputlessImpliedSelects.clear(i);
@@ -4251,7 +4236,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsStartForeignContent.clear(i);
       formPointerTargets.clear(i);
       clearedFormPointerTargets.clear(i);
-      staleOutputFormPointerTargets.clear(i);
       impliedInputTables.clear(i);
       outputlessImpliedSelects.clear(i);
       if (METADATA.resumable(unclosed)) {
@@ -4281,7 +4265,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsStartForeignContent.clear(top);
       formPointerTargets.clear(top);
       clearedFormPointerTargets.clear(top);
-      staleOutputFormPointerTargets.clear(top);
       pushedOut.clear(top);
       impliedInputTables.clear(top);
       outputlessImpliedSelects.clear(top);
@@ -4317,7 +4300,6 @@ public class TagBalancingHtmlStreamEventReceiver
     boolean[] runInputForeign = new boolean[n];
     boolean[] runFormPointerTarget = new boolean[n];
     boolean[] runClearedFormPointerTarget = new boolean[n];
-    boolean[] runStaleOutputFormPointerTarget = new boolean[n];
     boolean[] runImpliedInputTable = new boolean[n];
     boolean[] runOutputlessTableWithEmittedParts = new boolean[n];
     boolean[] runMappedTemplateOutputOpen = new boolean[n];
@@ -4331,8 +4313,6 @@ public class TagBalancingHtmlStreamEventReceiver
       runFormPointerTarget[i] = formPointerTargets.get(start + i);
       runClearedFormPointerTarget[i] =
           clearedFormPointerTargets.get(start + i);
-      runStaleOutputFormPointerTarget[i] =
-          staleOutputFormPointerTargets.get(start + i);
       runImpliedInputTable[i] = impliedInputTables.get(start + i);
       runOutputlessTableWithEmittedParts[i] =
           outputlessTablesWithEmittedParts.get(start + i);
@@ -4361,7 +4341,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsStartForeignContent.clear(start + i);
       formPointerTargets.clear(start + i);
       clearedFormPointerTargets.clear(start + i);
-      staleOutputFormPointerTargets.clear(start + i);
       pushedOut.clear(start + i);
       impliedInputTables.clear(start + i);
       outputlessImpliedSelects.clear(start + i);
@@ -4409,8 +4388,6 @@ public class TagBalancingHtmlStreamEventReceiver
       formPointerTargets.set(stackIndex, runFormPointerTarget[i]);
       clearedFormPointerTargets.set(
           stackIndex, runClearedFormPointerTarget[i]);
-      staleOutputFormPointerTargets.set(
-          stackIndex, runStaleOutputFormPointerTarget[i]);
       impliedInputTables.set(stackIndex, runImpliedInputTable[i]);
       outputlessImpliedSelects.clear(stackIndex);
       pushedMappedTemplateOutputOpen.clear(stackIndex);
@@ -4468,13 +4445,9 @@ public class TagBalancingHtmlStreamEventReceiver
     }
     if (child == FORM_TAG) {
       if (container == FORM_TAG
-          && (hasOpenHtmlOutputTemplate()
-              || (clearedFormPointerTargets.get(containerIndexOnStack)
-                  && !staleOutputFormPointerTargets.get(
-                      containerIndexOnStack)))) {
-        // Template contents do not use the form pointer, and an out-of-scope
-        // form end can clear the pointer without removing its old target.  In
-        // either case a browser can insert this form inside the earlier one.
+          && hasOpenHtmlOutputTemplate()) {
+        // Template contents do not use the form pointer, so a browser can
+        // insert this form inside the earlier one.
         return true;
       }
     }
@@ -4683,7 +4656,7 @@ public class TagBalancingHtmlStreamEventReceiver
               // open after the browser has popped it.  Its explicit end tag
               // closes that lexical form but, under HTML rules, clears the
               // older form pointer without popping the descendants of the
-              // older form.  Mirror both effects.
+              // older form.  The output keeps its pointer, as below.
               boolean outputFormOwnsPointer =
                   sentToUnderlying.get(pointerTarget)
                   && outputElements.get(pointerTarget) == FORM_TAG
@@ -4691,7 +4664,6 @@ public class TagBalancingHtmlStreamEventReceiver
               formPointerTargets.clear(pointerTarget);
               if (outputFormOwnsPointer) {
                 clearedFormPointerTargets.set(pointerTarget);
-                staleOutputFormPointerTargets.clear(pointerTarget);
               }
               closeStackFrom(foreignForm, FORM_TAG);
               return;
@@ -4769,15 +4741,13 @@ public class TagBalancingHtmlStreamEventReceiver
             && outputElements.get(pointerTarget) == FORM_TAG
             && !outputElementsInForeignContent.get(pointerTarget);
         if (outputFormOwnsPointer) {
+          // The output must not clear its own pointer here.  A browser would
+          // then ignore the form's real end tag, and the form would take in
+          // whatever the page has after the sanitized output.  Keep the
+          // form's extent unchanged unless a later output form actually
+          // needs the pointer.  At that point the stale form is closed
+          // immediately before the new one is emitted.
           clearedFormPointerTargets.set(pointerTarget);
-          boolean paired = hasOpenHtmlOutputTableAbove(pointerTarget)
-              && clearFormPointerWithBalancedPair();
-          if (!paired) {
-            // Keep the form's extent unchanged unless a later output form
-            // actually needs the pointer.  At that point the stale form is
-            // closed immediately before the new one is emitted.
-            staleOutputFormPointerTargets.set(pointerTarget);
-          }
         }
       }
       // A formatting element closed with an earlier container and queued to
@@ -5114,7 +5084,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsStartForeignContent.clear(last);
       formPointerTargets.clear(last);
       clearedFormPointerTargets.clear(last);
-      staleOutputFormPointerTargets.clear(last);
       pushedOut.clear(last);
       impliedInputTables.clear(last);
       outputlessImpliedSelects.clear(last);
@@ -5136,7 +5105,6 @@ public class TagBalancingHtmlStreamEventReceiver
     outputElementsStartForeignContent.clear(index);
     formPointerTargets.clear(index);
     clearedFormPointerTargets.clear(index);
-    staleOutputFormPointerTargets.clear(index);
     pushedOut.clear(index);
     impliedInputTables.clear(index);
     outputlessImpliedSelects.clear(index);
@@ -5165,37 +5133,13 @@ public class TagBalancingHtmlStreamEventReceiver
     return !(underlying instanceof OpenTagOutputPolicy);
   }
 
-  /** Emits the ignored start and pointer-clearing end as a balanced pair. */
-  private boolean clearFormPointerWithBalancedPair() {
-    if (effectiveNestingDepth() >= nestingLimit) { return false; }
-    if (underlying instanceof FormPointerPolicy) {
-      return ((FormPointerPolicy) underlying)
-          .clearFormPointerWithBalancedPair();
-    }
-    if (underlying instanceof OpenTagOutputPolicy) { return false; }
-    List<String> noAttrs = new ArrayList<>();
-    underlying.openTag("form", noAttrs);
-    underlying.closeTag("form");
-    return true;
-  }
-
   /** Makes a later emitted HTML form stable against another sanitization. */
   private void retireClearedOutputFormPointer() {
     int index = clearedFormPointerTargets.previousSetBit(
         openElements.size() - 1);
     if (index < 0) { return; }
-    if (!staleOutputFormPointerTargets.get(index)) {
-      // The serialized reset pair already clears this pointer.  Keep the old
-      // form open: a browser can insert the new form inside it, and the marker
-      // remains useful after that new form closes.
-      return;
-    }
     if (hasOpenHtmlOutputTableAbove(index)) {
-      if (!clearFormPointerWithBalancedPair()) {
-        closeStackFrom(index, FORM_TAG);
-      } else {
-        staleOutputFormPointerTargets.clear(index);
-      }
+      closeStackFrom(index, FORM_TAG);
       return;
     }
     retireOutputFormKeepingLogicalDescendants(index);
@@ -5219,8 +5163,6 @@ public class TagBalancingHtmlStreamEventReceiver
     boolean[] descendantsWereSent = new boolean[descendantCount];
     boolean[] descendantFormPointerTargets = new boolean[descendantCount];
     boolean[] descendantClearedFormPointerTargets =
-        new boolean[descendantCount];
-    boolean[] descendantStaleFormPointerTargets =
         new boolean[descendantCount];
     boolean[] descendantsArePushedOut = new boolean[descendantCount];
     boolean[] descendantsAreImpliedInputTables =
@@ -5249,8 +5191,6 @@ public class TagBalancingHtmlStreamEventReceiver
       descendantFormPointerTargets[i] = formPointerTargets.get(stackIndex);
       descendantClearedFormPointerTargets[i] =
           clearedFormPointerTargets.get(stackIndex);
-      descendantStaleFormPointerTargets[i] =
-          staleOutputFormPointerTargets.get(stackIndex);
       descendantsArePushedOut[i] = pushedOut.get(stackIndex);
       descendantsAreImpliedInputTables[i] =
           impliedInputTables.get(stackIndex);
@@ -5290,7 +5230,6 @@ public class TagBalancingHtmlStreamEventReceiver
       outputElementsStartForeignContent.clear(i);
       formPointerTargets.clear(i);
       clearedFormPointerTargets.clear(i);
-      staleOutputFormPointerTargets.clear(i);
       pushedOut.clear(i);
       impliedInputTables.clear(i);
       outputlessImpliedSelects.clear(i);
@@ -5325,8 +5264,6 @@ public class TagBalancingHtmlStreamEventReceiver
           stackIndex, descendantFormPointerTargets[i]);
       clearedFormPointerTargets.set(
           stackIndex, descendantClearedFormPointerTargets[i]);
-      staleOutputFormPointerTargets.set(
-          stackIndex, descendantStaleFormPointerTargets[i]);
       pushedOut.set(stackIndex, descendantsArePushedOut[i]);
       impliedInputTables.set(
           stackIndex, descendantsAreImpliedInputTables[i]);

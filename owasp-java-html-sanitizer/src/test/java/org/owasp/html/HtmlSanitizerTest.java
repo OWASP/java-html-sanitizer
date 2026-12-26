@@ -27,14 +27,17 @@
 
 package org.owasp.html;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import javax.annotation.Nullable;
 
 import java.io.StringReader;
 import java.util.Collections;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import nu.validator.htmlparser.dom.HtmlDocumentBuilder;
@@ -3491,23 +3494,752 @@ class HtmlSanitizerTest {
           + "<form id=\"b\"></form>"
           + "<tbody><tr><td>y</td></tr></tbody></table>",
         },
-        {
-          "<form id=a><table></form><form id=b>"
-          + "<tr><td>y</td></tr></table>",
-          "<form id=\"a\"><table><form></form><form id=\"b\"></form>"
-          + "<tbody><tr><td>y</td></tr></tbody></table></form>",
-        },
-        {
-          "<form id=a><table></form></table><div><form id=b>x",
-          "<form id=\"a\"><table><form></form></table><div>"
-          + "<form id=\"b\">x</form></div></form>",
-        },
       };
     for (String[] c : cases) {
       String out = p.sanitize(c[0]);
       assertEquals(c[1], out, c[0]);
       assertEquals(out, p.sanitize(out), c[0]);
       assertEquals(parseAsBrowser(c[0]), parseAsBrowser(out), c[0]);
+    }
+  }
+
+  /**
+   * An input form end tag that table scope keeps from its form clears the
+   * browser's form pointer and leaves the form open.  The output must not do
+   * the same: the form's own end tag would then be ignored, and the form
+   * would take in whatever the page has after the sanitized output.
+   */
+  @Test
+  void testFormDoesNotTakeInWhatFollowsTheOutput() throws Exception {
+    PolicyFactory p = formTablePolicy();
+    String[][] cases = {
+        {
+          "<form id=a><table><tr><td></form></td></tr></table></form>",
+          "<form id=\"a\"><table><tbody><tr><td></td></tr></tbody></table>"
+          + "</form>",
+        },
+        {
+          "<form id=a><table></form><form id=b>"
+          + "<tr><td>y</td></tr></table>",
+          "<form id=\"a\"><table>"
+          + "<tbody><tr><td>y</td></tr></tbody></table></form>",
+        },
+        {
+          "<form id=a><table></form></table><div><form id=b>x",
+          "<form id=\"a\"><table></table><div></div></form>"
+          + "<form id=\"b\">x</form>",
+        },
+        {
+          "<form id=a><table><tr><td></form><form id=b>x</form>y</table>",
+          "<form id=\"a\"><table><tbody><tr><td></td></tr></tbody></table>"
+          + "</form><form id=\"b\">x</form>y",
+        },
+        {
+          "<form id=a><table><caption></form>x</caption></table>",
+          "<form id=\"a\"><table><caption>x</caption></table></form>",
+        },
+        {
+          "<math><mtext><form id=a><table><tr><td></form></td></tr></table>"
+          + "</form></mtext></math>",
+          "<math><mtext><form id=\"a\"><table><tbody><tr><td></td></tr>"
+          + "</tbody></table></form></mtext></math>",
+        },
+        {
+          "<svg><foreignObject><form id=a><table><tr><td></form></table>",
+          "<svg><foreignObject><form id=\"a\"><table><tbody><tr><td></td>"
+          + "</tr></tbody></table></form></foreignObject></svg>",
+        },
+        // The end tag of an SVG or MathML form that an HTML start tag popped
+        // acts on the HTML form around it, so that form is dropped.
+        {
+          "<svg><foreignObject><form><svg><foreignObject><svg><form><div>"
+          + "</div></form></svg></foreignObject></svg></form>",
+          "<svg><foreignObject><form><svg><foreignObject><svg><div></div>"
+          + "</svg></foreignObject></svg></form></foreignObject></svg>",
+        },
+        {
+          "<form><table><tr><td><math><form><b>x",
+          "<form><table><tbody><tr><td><math><b>x</b></math></td></tr>"
+          + "</tbody></table></form>",
+        },
+        // And that of an SVG template on the HTML template around it, which
+        // exposes the form outside to the next form end tag.
+        {
+          "<form><table><tr><td><template><form><svg><template><div></div>"
+          + "</template></svg></form></template></table></form>",
+          "<form><table><tbody><tr><td><template><form><svg><div></div>"
+          + "</svg></form></template></td></tr></tbody></table></form>",
+        },
+        // The start tag need not pop the form itself: here the late end tag
+        // of the inner svg closes the outer one, with the form in it.
+        {
+          "<form><table><tr><td><svg><form><foreignObject><svg><div>x</div>"
+          + "</svg></foreignObject></form></svg></td></tr></table></form>",
+          "<form><table><tbody><tr><td><svg><foreignObject><svg>"
+          + "<div>x</div></svg></foreignObject></svg></td></tr></tbody>"
+          + "</table></form>",
+        },
+    };
+    for (String[] c : cases) {
+      assertRoundTripAndBalanced(p, c[0], c[1]);
+      if (c[1].contains("<template")) {
+        // The test parser clears the form pointer inside a template, which
+        // browsers do not, so only the text above is checked.
+        continue;
+      }
+      assertNothingAfterTheOutputIsTakenIn(c[1], c[0]);
+    }
+  }
+
+  /**
+   * A table part that pops an object, applet or marquee leaves its marker on
+   * a browser's list of formatting elements, which then keeps a link or bold
+   * before it from ending.
+   */
+  @Test
+  void testTablePartsDoNotStrandAFormattingMarker() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "form", "template", "a", "b", "object", "marquee", "table",
+            "tbody", "tr", "td", "caption", "colgroup")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    PolicyFactory noTable = new HtmlPolicyBuilder()
+        .allowElements("form", "template", "b", "caption", "object", "tr")
+        .toFactory();
+    PolicyFactory renamed = new HtmlPolicyBuilder()
+        .allowElements("form", "b", "table", "td", "applet")
+        .allowElements((name, attrs) -> "applet", "tr")
+        .toFactory();
+    PolicyFactory foreign = new HtmlPolicyBuilder()
+        .allowElements("svg", "template", "p", "col", "table", "b")
+        .toFactory();
+    Object[][] cases = {
+        {
+          p,
+          "<template><colgroup></colgroup><a href=\"https://e.com/\"><object>"
+          + "<colgroup></colgroup></object></a></template>",
+          "<template><colgroup></colgroup><a href=\"https://e.com/\"><object>"
+          + "</object></a></template>",
+        },
+        {
+          p,
+          "<form><b><template><caption></caption><b><marquee><table><caption>"
+          + "</caption></table></marquee></b></template></b></form>",
+          "<form><b><template><caption></caption><b><marquee></marquee></b>"
+          + "</template></b></form>",
+        },
+        {
+          noTable,
+          "<form><template><b><template><caption><object><tr></template>"
+          + "</template>",
+          "<form><template><b><template><caption><object></object></caption>"
+          + "</template></b></template></form>",
+        },
+        {
+          renamed,
+          "<form><b><applet><b><td>",
+          "<form><b><applet><b><table><applet></applet></table></b></applet>"
+          + "</b></form>",
+        },
+        // A marker that nothing can strand stays.
+        {
+          p,
+          "<b><object><table><caption>x</caption></table></object></b>",
+          "<b><object><table><caption>x</caption></table></object></b>",
+        },
+        {
+          p,
+          "<template><b><object>x</object></b></template>",
+          "<template><b><object>x</object></b></template>",
+        },
+        // Nor does a template go where no form or formatting is open.
+        {
+          foreign,
+          "<template></template><svg><template><p><template><col></template>",
+          "<template></template><svg><template><p><template><col />"
+          + "</template></p></template></svg>",
+        },
+    };
+    for (Object[] c : cases) {
+      String input = (String) c[1];
+      assertEquals(c[2], ((PolicyFactory) c[0]).sanitize(input), input);
+    }
+  }
+
+  /**
+   * An SVG or MathML end tag that a browser reads under HTML rules can close
+   * the HTML cell or template around it, with what is open in there.
+   */
+  @Test
+  void testForeignEndTagsDoNotStrandAFormattingMarkerOrAForm() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "applet", "caption", "col", "colgroup", "desc", "form", "i",
+            "marquee", "math", "noframes", "object", "p", "svg", "table",
+            "tbody", "td", "template", "tr")
+        .allowTextIn("object", "svg", "td")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    String a = "<a href=\"https://e.com/\">";
+    String cell = "<table><tbody><tr><td>";
+    String endCell = "</td></tr></tbody></table>";
+    String svgCell = "<svg><td><p></p></td></svg>";
+    String[][] cases = {
+        // The template closes early, and two nested forms follow it there.
+        {
+          "<template><colgroup></colgroup><svg><template><p></template></svg>"
+          + "<form><table><td><form>",
+          "<template><colgroup></colgroup><svg><p></p></svg><form>" + cell
+          + "<form></form>" + endCell + "</form></template>",
+        },
+        // The end tag of an SVG cell closed the cell that the table is in.
+        {
+          "<table><td><table><td>" + svgCell + a + "<object><table>",
+          cell + cell + svgCell + a + "<object></object></a>" + endCell
+          + endCell,
+        },
+        {
+          "<table><td>" + a + "<marquee><table><td>" + svgCell + "<table>",
+          cell + a + "<marquee>" + cell + "<svg><p></p></svg><table></table>"
+          + endCell + "</marquee></a>" + endCell,
+        },
+        // The text pushed out of the table does not bring the table back.
+        {
+          a + "<table><td>" + svgCell + "<object><table>x<tr>",
+          a + cell + svgCell + "<object>x</object>" + endCell + "</a>",
+        },
+        // A browser reads the table in the noframes as text.
+        {
+          "<table><td>" + a + "<table><td>" + svgCell
+          + "<noframes><table></table></noframes><object><object><table>",
+          cell + a + cell + svgCell
+          + "<noframes><table></table></noframes>"
+          + "<object><object></object></object>" + endCell + "</a>" + endCell,
+        },
+        // So did a col, in what the output has as a MathML template.
+        {
+          "<table><td><table><td><math><template><i></i><col>" + a
+          + "<object><table>",
+          cell + cell + "<math><template><i></i><col />" + a
+          + "<object></object></a></template></math>" + endCell + endCell,
+        },
+        // Such an end tag pops the object between the two cells.
+        {
+          "<table><td>" + a + "<table><td><object><svg><td><p>",
+          cell + a + cell + "<object><svg><p></p></svg></object>" + endCell
+          + "</a>" + endCell,
+        },
+        {
+          "<table><td>" + a + "<table><td><object><svg><tr><table>",
+          cell + a + cell + "<object><svg><table></table></svg></object>"
+          + endCell + "</a>" + endCell,
+        },
+        {
+          a + "<table><caption><marquee><svg><caption><p>",
+          a + "<table><caption><marquee><svg><p></p></svg></marquee>"
+          + "</caption></table></a>",
+        },
+        {
+          a + "<table><td><applet><math><tr><p>",
+          a + cell + "<applet><math><p></p></math></applet>" + endCell
+          + "</a>",
+        },
+        {
+          "<template></template>" + a
+          + "<table><caption><marquee><svg><template><caption><p>",
+          "<template></template>" + a
+          + "<table><caption><marquee><svg><p></p></svg></marquee></caption>"
+          + "</table></a>",
+        },
+        {
+          "<svg><desc>" + a + "<table><td><marquee><svg><template><p></p><col>",
+          "<svg><desc>" + a + cell + "<marquee><svg><p></p><table><colgroup>"
+          + "<col /></colgroup></table></svg></marquee>" + endCell
+          + "</a></desc></svg>",
+        },
+        // An SVG cell with no object around it stays.
+        {
+          "<svg><td>x</td></svg>",
+          "<svg><td>x</td></svg>",
+        },
+        // As does a table in an object in a link, where nothing before it
+        // puts the nesting in doubt.
+        {
+          "<svg><p></p></svg><table><td>" + a + "<object><table><td>x",
+          "<svg><p></p></svg>" + cell + a + "<object>" + cell + "x" + endCell
+          + "</object></a>" + endCell,
+        },
+        // Something that was dropped puts nothing in doubt.
+        {
+          a + "<object><template>x</template><table><td>y",
+          a + "<object>x" + cell + "y" + endCell + "</object></a>",
+        },
+        // After a template, also a closed one, no table goes in an object.
+        {
+          "<template></template><table><td><object><table><td>x<td>y",
+          "<template></template>" + cell + "<object>xy</object>" + endCell,
+        },
+        // The page may have a link around the output, so it takes none in it.
+        {
+          "<table><td><object><svg><td><p></p></td></svg>",
+          cell + "<object><svg><p></p></svg></object>" + endCell,
+        },
+        // And an object in a template, with its text.
+        {
+          "<template><p></p></template><template><marquee></marquee>"
+          + "<object>x</object></template>",
+          "<template><p></p></template><template><marquee></marquee>"
+          + "<object>x</object></template>",
+        },
+    };
+    for (String[] c : cases) {
+      assertEquals(c[1], p.sanitize(c[0]), c[0]);
+    }
+
+    // A policy that drops the template leaves the col in the cell, so one
+    // that allows no more than links, a marquee and tables is enough.
+    PolicyFactory tables = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "caption", "col", "marquee", "table", "tbody", "td", "tr")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    String[][] tableCases = {
+        {
+          a + "<table><td><marquee><template><col></template>",
+          a + cell + "<marquee></marquee>" + endCell + "</a>",
+        },
+        {
+          "<table><td><template><col></template>" + a + "<marquee><table>",
+          cell + "<col />" + a + "<marquee></marquee></a>" + endCell,
+        },
+        {
+          a + "<marquee><table><td>x",
+          a + "<marquee>" + cell + "x" + endCell + "</marquee></a>",
+        },
+    };
+    for (String[] c : tableCases) {
+      assertEquals(c[1], tables.sanitize(c[0]), c[0]);
+    }
+
+    // The text of a dropped cell is subject to the rule for the object.
+    PolicyFactory noText = new HtmlPolicyBuilder()
+        .allowElements("object", "p", "table", "tbody", "td", "template", "tr")
+        .disallowTextIn("object")
+        .toFactory();
+    assertEquals(
+        "<template></template><object><p>y</p></object>",
+        noText.sanitize(
+            "<template></template><object><table><td>x<td><p>y</p>"));
+
+    // A policy that makes math of a row group leaves a cell in no HTML table.
+    PolicyFactory renamed = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "caption", "desc", "marquee", "object", "svg", "table", "td",
+            "tr")
+        .allowElements((name, attrs) -> "math", "tbody")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    assertEquals(
+        "<object>" + a + "<table><caption><svg><desc><marquee><table><math>"
+        + "</math></table><table></table></marquee></desc></svg></caption>"
+        + "</table></a></object>",
+        renamed.sanitize(
+            "<object>" + a + "<caption><svg><desc><marquee><table><td>"
+            + "<table>"));
+  }
+
+  /** Whether tables may nest is judged anew for each document. */
+  @Test
+  void testTableDoubtsEndWithTheDocument() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "template", "object", "table", "tbody", "tr", "td")
+        .allowWithoutAttributes("object")
+        .toFactory();
+    StringBuilder sb = new StringBuilder();
+    HtmlSanitizer.Policy policy = p.apply(
+        HtmlStreamRenderer.create(sb, Handler.DO_NOTHING));
+    HtmlSanitizer.sanitize("<template></template>", policy);
+    assertEquals("<template></template>", sb.toString());
+    sb.setLength(0);
+    HtmlSanitizer.sanitize("<object><table><tr><td>x</table></object>", policy);
+    assertEquals(
+        "<object><table><tbody><tr><td>x</td></tr></tbody></table></object>",
+        sb.toString());
+  }
+
+  /** A header cell holds a table as a data cell does. */
+  @Test
+  void testTableInObjectInHeaderCellIsKept() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("object", "table", "tr", "th")
+        .allowWithoutAttributes("object")
+        .toFactory();
+    assertEquals(
+        "<table><tr><th>x<object><table></table></object></th></tr></table>",
+        p.sanitize("<th>x<object><table>"));
+  }
+
+  /**
+   * In a template an element policy made, the browser's context is unknown.
+   * With an svg open there or around it, a form in a form, and a template
+   * inside formatting, are dropped and their content is kept.
+   */
+  @Test
+  void testFormsAndTemplatesInUnknownTemplatesAreDropped() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("form", "svg", "desc", "b")
+        .allowElements((name, attrs) -> "template", "section")
+        .toFactory();
+    assertEquals(
+        "<template><form><svg>x</svg></form></template>",
+        p.sanitize("<section><form><svg><form>x"));
+    assertEquals(
+        "<b><svg><desc><template>xyz</template></desc></svg></b>",
+        p.sanitize(
+            "<b><svg><desc><section>x<section>y</section>z</section></desc>"
+            + "</svg></b>"));
+  }
+
+  /**
+   * The policy keeps an index of the open output elements of each kind that
+   * start tags are judged by.  Each has to agree with the stack of open
+   * elements whenever a start tag or text is written.
+   */
+  @Test
+  void testIndexesOfOpenOutputElementsAgreeWithTheStack() throws Exception {
+    String[] names = {
+        "form", "form", "table", "table", "tr", "td", "th", "caption",
+        "object", "marquee", "b", "a", "div", "p", "select", "option", "svg",
+        "math", "desc", "mtext", "template", "section", "unknown",
+    };
+    PolicyFactory[] factories = new PolicyFactory[2];
+    for (int i = 0; i < 2; ++i) {
+      HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+          .allowElements(names)
+          .allowWithoutAttributes("a", "object")
+          .allowElements(
+              (name, attrs) -> name.equals("section") ? "template" : null,
+              "section", "unknown");
+      // The policy then tracks where the text of a dropped form lands, and
+      // takes entries out of the middle of the stack.
+      if (i == 1) { b.disallowTextIn("form"); }
+      factories[i] = b.toFactory();
+    }
+    Random rnd = new Random(20261224L);
+    int[] checks = new int[1];
+    for (int run = 0; run < 20000; ++run) {
+      StringBuilder input = new StringBuilder();
+      if (run % 4 == 1) { input.append("<form><table>"); }
+      for (int i = 0, n = 4 + rnd.nextInt(16); i < n; ++i) {
+        String name = names[rnd.nextInt(names.length)];
+        int kind = rnd.nextInt(10);
+        input.append(kind < 6 ? "<" + name + ">"
+            : kind < 8 ? "</" + name + ">" : "x");
+      }
+      input.append("x");
+      ElementAndAttributePolicyBasedSanitizerPolicy[] policy =
+          new ElementAndAttributePolicyBasedSanitizerPolicy[1];
+      HtmlStreamEventReceiver out = new HtmlStreamEventReceiverWrapper(
+          HtmlStreamRenderer.create(new StringBuilder(), Handler.DO_NOTHING)) {
+        @Override
+        public void openTag(String elementName, List<String> attrs) {
+          super.openTag(elementName, attrs);
+          assertIndexesAgree(policy[0], input.toString());
+          ++checks[0];
+        }
+
+        @Override
+        public void text(String text) {
+          super.text(text);
+          assertIndexesAgree(policy[0], input.toString());
+          ++checks[0];
+        }
+      };
+      policy[0] = (ElementAndAttributePolicyBasedSanitizerPolicy)
+          factories[run % 2].apply(out);
+      HtmlSanitizer.sanitize(input.toString(), policy[0]);
+    }
+    assertTrue(checks[0] > 50000, "" + checks[0]);
+  }
+
+  private static void assertIndexesAgree(
+      ElementAndAttributePolicyBasedSanitizerPolicy policy, String input) {
+    List<?> stack = (List<?>) fieldOf(policy, "openElementStack");
+    FlagVector foreign =
+        (FlagVector) fieldOf(policy, "outputElementInForeignContent");
+    List<String> tableParts = Arrays.asList(
+        "caption", "col", "colgroup", "table", "tbody", "td", "tfoot", "th",
+        "thead", "tr");
+    List<String> markers = Arrays.asList("applet", "marquee", "object");
+    String[] indexes = {
+        "emittedOutputEntries", "tablePartOutputEntries",
+        "markerOutputEntries", "foreignRootOutputEntries",
+        "formattingOutputEntries", "formOutputEntries",
+        "templateOutputEntries", "htmlTemplateOutputEntries",
+        "htmlSelectOutputEntries", "tableScopeOutputEntries",
+        "formScopeOutputEntries",
+    };
+    IntVector[] expected = new IntVector[indexes.length];
+    for (int k = 0; k < expected.length; ++k) { expected[k] = new IntVector(); }
+    for (int i = 1; i < stack.size(); i += 2) {
+      String name = (String) stack.get(i);
+      if (name == null) { continue; }
+      boolean isForeign = foreign.get(i / 2);
+      boolean[] in = {
+          true, tableParts.contains(name), markers.contains(name),
+          name.equals("svg") || name.equals("math"),
+          name.equals("a") || name.equals("b"), name.equals("form"),
+          name.equals("template"), name.equals("template") && !isForeign,
+          name.equals("select") && !isForeign,
+          name.equals("table") || name.equals("caption")
+              || name.equals("select") || name.equals("td")
+              || name.equals("template") || name.equals("th"),
+          isForeign || markers.contains(name) || name.equals("caption")
+              || name.equals("html") || name.equals("select")
+              || name.equals("table") || name.equals("td")
+              || name.equals("template") || name.equals("th"),
+      };
+      for (int k = 0; k < in.length; ++k) {
+        if (in[k]) { expected[k].add(i); }
+      }
+    }
+    for (int k = 0; k < indexes.length; ++k) {
+      assertEquals(
+          expected[k].toString(), fieldOf(policy, indexes[k]).toString(),
+          indexes[k] + " of " + stack + " for " + input);
+    }
+  }
+
+  private static Object fieldOf(Object o, String name) {
+    try {
+      Field f = o.getClass().getDeclaredField(name);
+      f.setAccessible(true);
+      return f.get(o);
+    } catch (ReflectiveOperationException ex) {
+      throw new AssertionError(name, ex);
+    }
+  }
+
+  /** The checks for a stranded marker stay linear in the input. */
+  @Test
+  void testManyTablePartsAroundMarkersAreLinear() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(
+            "a", "b", "caption", "col", "object", "p", "svg", "table",
+            "tbody", "td", "template", "tr")
+        .allowWithoutAttributes("a")
+        .toFactory();
+    int n = 100000;
+    String[] units = {
+        "<object>",
+        "<table><td><object>",
+        "<object><svg><td>",
+        "<object><svg><td><p></p></td></svg></object>",
+        "<template><col><b><object><col>",
+        "<svg><template><p></template></svg>",
+        "<foo><object><tr>",
+        "<svg><td></td></svg>",
+        "<template></template>",
+    };
+    String[] prefixes = {
+        "", "<template><col><svg><b>",
+        // As many open elements as the output may have.
+        "<b><template></template>" + repeat("<p><object>", 120),
+    };
+    for (String prefix : prefixes) {
+      for (String unit : units) {
+        String input = prefix + repeat(unit, n);
+        String out = assertTimeoutPreemptively(
+            Duration.ofSeconds(20), () -> p.sanitize(input), prefix + unit);
+        assertTrue(out.length() <= 6 * input.length(), prefix + unit);
+      }
+    }
+  }
+
+  /** Random nestings of forms, tables and foreign content end where they end. */
+  @Test
+  void testRandomFormsDoNotTakeInWhatFollowsTheOutput() throws Exception {
+    PolicyFactory p = formTablePolicy();
+    String[] names = {
+        "form", "form", "form", "table", "caption", "tr", "td", "div", "b",
+        "svg", "g", "foreignObject", "math", "mrow", "mtext",
+    };
+    long seed = Long.getLong("junit.seed", System.currentTimeMillis());
+    Random rnd = new Random(seed);
+    for (int run = 0; run < 20000; ++run) {
+      StringBuilder html = new StringBuilder("<form>");
+      for (int i = 2 + rnd.nextInt(9); --i >= 0;) {
+        html.append(rnd.nextInt(5) < 3 ? "<" : "</")
+            .append(names[rnd.nextInt(names.length)]).append('>');
+      }
+      String input = html.toString();
+      assertNothingAfterTheOutputIsTakenIn(
+          p.sanitize(input), input + " with -Djunit.seed=" + seed);
+    }
+  }
+
+  /** Dropping SVG forms inside an HTML form stays linear in the input. */
+  @Test
+  void testManyForeignFormsInsideAFormAreLinear() {
+    PolicyFactory p = formTablePolicy();
+    int n = 100000;
+    String[] units = {
+        "<svg><form><div></div></form></svg>",
+        "<svg><form><div>",
+        "<table><tr><td></form><form>",
+        "<foo><svg><form><b>",
+    };
+    for (String unit : units) {
+      String input = "<form>" + repeat(unit, n);
+      String out = assertTimeoutPreemptively(
+          Duration.ofSeconds(20), () -> p.sanitize(input), unit);
+      assertTrue(out.length() <= 4 * input.length(), unit);
+    }
+  }
+
+  private static final Pattern TAG = Pattern.compile("<(/?)([a-zA-Z0-9]+)");
+
+  /** Whether a table is open around an svg or math that has a table in it. */
+  private static boolean hasTableInForeignContentInTable(String balanced) {
+    List<String> open = new ArrayList<>();
+    Matcher m = TAG.matcher(balanced);
+    while (m.find()) {
+      String name = m.group(2);
+      if (!m.group(1).isEmpty()) {
+        open.remove(open.size() - 1);
+        continue;
+      }
+      if ("table".equals(name)) {
+        int root = Math.max(open.lastIndexOf("svg"), open.lastIndexOf("math"));
+        int table = open.indexOf("table");
+        if (table >= 0 && table < root) { return true; }
+      }
+      open.add(name);
+    }
+    return false;
+  }
+
+  @Test
+  void testTableInForeignContentInTableIsNested() {
+    assertTrue(hasTableInForeignContentInTable(
+        "<table><tr><td><svg><desc><table></table></desc></svg></td></tr>"
+        + "</table>"));
+    assertFalse(hasTableInForeignContentInTable(
+        "<form><table></table><svg></svg><table></table></form>"));
+  }
+
+  /**
+   * Asserts that an element which a page has after {@code output} is a child
+   * of the page's body and not of anything in the output, whether or not the
+   * page puts the output in an element of its own.
+   */
+  private static void assertNothingAfterTheOutputIsTakenIn(
+      String output, String message) throws Exception {
+    // After a table in an SVG or MathML integration point the test parser
+    // loses track of a cell around the root, which browsers do not, and then
+    // ignores the end tags that follow.
+    if (hasTableInForeignContentInTable(output)) { return; }
+    for (String wrapper : new String[] { "", "div", "span" }) {
+      String open = wrapper.isEmpty() ? "" : "<" + wrapper + ">";
+      String close = wrapper.isEmpty() ? "" : "</" + wrapper + ">";
+      Node fragment = new HtmlDocumentBuilder().parseFragment(
+          new InputSource(new StringReader(
+              open + output + close + "<hr>")), "body");
+      Node last = fragment.getLastChild();
+      assertTrue(
+          last != null && "hr".equals(last.getLocalName()),
+          message + " in <" + wrapper + "> gave " + output);
+    }
+  }
+
+  /**
+   * A table part in a container that the policy turned into a list can imply
+   * an item which has to close again.  Preparing for the part must not start
+   * over each time, whatever the depth.
+   */
+  @Test
+  void testImpliedElementsInAListFromThePolicyTerminate() {
+    String[][] cases = {
+        // The element renamed to a list, what li is renamed to, the input.
+        { "template", "li", "<template><g><col>" },
+        { "template", "li", "<template><foreignObject><col>" },
+        { "template", "li", "<template><math><h1><col>" },
+        { "a", "li", "<template><a><col>" },
+        { "a", "li", "<noscript><a><col>" },
+        { "noscript", "table", "<noscript><tbody>" },
+        { "noscript", "table", "<noscript><colgroup>" },
+        { "template", "table", "<template><tfoot>" },
+        { "template", "tbody", "<template><tr>" },
+        { "noscript", "tr", "<noscript><td>" },
+        { "tr", "tr", "<td><td>" },
+        { "tr", "tr", "<tr><th>" },
+    };
+    for (String[] c : cases) {
+      for (String list : new String[] { "ul", "ol" }) {
+        for (boolean allowItems : new boolean[] { false, true }) {
+          HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+              .allowElements("g", "foreignObject", "math", "h1")
+              .allowElements((name, attrs) -> list, c[0])
+              .allowWithoutAttributes("a");
+          if (allowItems || !"li".equals(c[1])) {
+            b.allowElements((name, attrs) -> c[1], "li");
+          }
+          PolicyFactory p = b.toFactory();
+          String message = Arrays.toString(c) + " " + list + " " + allowItems;
+          String out = p.sanitize(c[2]);
+          assertTrue(out.length() < 200, message + " gave " + out);
+          if (allowItems || "ol".equals(list)) { continue; }
+          // And again and again, in time linear in the input.
+          String many = repeat(c[2], 20000);
+          String outMany = assertTimeoutPreemptively(
+              Duration.ofSeconds(20), () -> p.sanitize(many), message);
+          assertTrue(outMany.length() < 40 * many.length(), message);
+        }
+      }
+    }
+  }
+
+  /** The same at the nesting limit, where the item may not open at all. */
+  @Test
+  void testImpliedElementsAtTheNestingLimitTerminate() {
+    String[] containers = { "template", "noframes", "noscript", "div" };
+    String[] parts = {
+        "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td",
+        "li", "option", "select", "table",
+    };
+    for (String list : new String[] { "ul", "ol", "select", "table" }) {
+      for (String container : containers) {
+        for (boolean allowItems : new boolean[] { false, true }) {
+          HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+              .allowElements("span")
+              .allowWithoutAttributes("span")
+              .allowElements((name, attrs) -> list, container);
+          if (allowItems) { b.allowElements("li"); }
+          PolicyFactory p = b.toFactory();
+          for (int depth = 252; depth <= 257; ++depth) {
+            for (String part : parts) {
+              String html = repeat("<span>", depth)
+                  + "<" + container + "><" + part + ">x";
+              String out = p.sanitize(html);
+              assertTrue(
+                  out.length() <= 3 * html.length() + 100,
+                  list + " " + container + " " + depth + " " + part);
+              // The content of a noframes or noscript that cannot open goes
+              // with it.
+              boolean dropped = depth >= 256 && container.startsWith("no");
+              assertEquals(
+                  !dropped, out.contains("x"),
+                  list + " " + container + " " + depth + " " + part);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -3877,8 +4609,7 @@ class HtmlSanitizerTest {
         },
         {
           "<form><table></form></table><template><form>x",
-          "<form><table><form></form></table>"
-          + "<table><form></form></table>x</form>",
+          "<form><table></table><table></table>x</form>",
         },
         {
           "<template><form></form><tbody><tr><td>x</td></tr></tbody>",
@@ -4057,12 +4788,11 @@ class HtmlSanitizerTest {
         },
         {
           "<form><table></form></table><div><form>x",
-          "<form><table><form></form></table><form>x</form></form>",
+          "<form><table></table></form><form>x</form>",
         },
         {
           "<form><table></form></table><div><table><form>x",
-          "<form><table><form></form></table>"
-          + "<form><table></table>x</form></form>",
+          "<form><table></table><table></table>x</form>",
         },
         {
           "<form><table><div></form></table>"
@@ -4072,23 +4802,19 @@ class HtmlSanitizerTest {
         },
         {
           "<form><table></form></table><svg><g><div><form>x",
-          "<form><table><form></form></table><svg><g>"
-          + "<form><form>x</form></form></g></svg></form>",
+          "<form><table></table><svg><g>x</g></svg></form>",
         },
         {
           "<form><table></form></table><math><mrow><div><form>x",
-          "<form><table><form></form></table><math><mrow>"
-          + "<form><form>x</form></form></mrow></math></form>",
+          "<form><table></table><math><mrow>x</mrow></math></form>",
         },
         {
           "<form><table><div></form></table><svg><g><div><form>x",
-          "<form><table></table><svg><g>"
-          + "<form><form>x</form></form></g></svg></form>",
+          "<form><table></table><svg><g>x</g></svg></form>",
         },
         {
           "<form><table><div></form></table><math><mrow><div><form>x",
-          "<form><table></table><math><mrow>"
-          + "<form><form>x</form></form></mrow></math></form>",
+          "<form><table></table><math><mrow>x</mrow></math></form>",
         },
     };
     for (String[] c : cases) {
@@ -4136,7 +4862,7 @@ class HtmlSanitizerTest {
     }
   }
 
-  /** A pointer-reset pair requires a table in the policy's output scope. */
+  /** A form ends at its end tag where the policy drops the table in it. */
   @Test
   void testFormPointerResetRequiresEmittedTable() {
     PolicyFactory droppedTable = new HtmlPolicyBuilder()
@@ -4226,8 +4952,8 @@ class HtmlSanitizerTest {
     String out = p.sanitize(input);
 
     assertEquals(
-        "<form><table><form></form></table>"
-        + "<form>x</form><div><form>y</form></div></form>",
+        "<form><table></table></form>"
+        + "<form>x</form><div><form>y</form></div>",
         out);
     assertEquals(out, p.sanitize(out));
   }
@@ -4344,9 +5070,9 @@ class HtmlSanitizerTest {
         events);
   }
 
-  /** The synthetic pointer reset is balanced through the reporter wrapper. */
+  /** Ending a form inside its table is balanced through the reporter. */
   @Test
-  void testTableFormPointerResetEventsAreBalanced() {
+  void testFormEndedInsideItsTableGivesBalancedEvents() {
     StringBuilder html = new StringBuilder();
     final int[] counts = new int[2];
     HtmlStreamEventReceiver renderer = HtmlStreamRenderer.create(
@@ -4384,7 +5110,7 @@ class HtmlSanitizerTest {
         policy);
 
     assertEquals(
-        "<form id=\"a\"><table><form></form><form id=\"b\"></form>"
+        "<form id=\"a\"><table>"
         + "<tbody><tr><td>y</td></tr></tbody></table></form>",
         html.toString());
     assertEquals(counts[0], counts[1]);
@@ -4505,9 +5231,9 @@ class HtmlSanitizerTest {
         p,
         "<form><thead></form><form>;"
         + "<foreignObject></form><form></foreignObject><col>",
-        "<form><table><thead><form></form><form></form></thead></table>;"
-        + "<foreignObject><form></form></foreignObject>"
-        + "<table><colgroup><col /></colgroup></table></form>");
+        "<form><table><thead></thead></table>;"
+        + "<foreignObject></foreignObject></form><form></form>"
+        + "<table><colgroup><col /></colgroup></table>");
   }
 
   /** A policy-produced template cannot leak an implied table from a select. */
