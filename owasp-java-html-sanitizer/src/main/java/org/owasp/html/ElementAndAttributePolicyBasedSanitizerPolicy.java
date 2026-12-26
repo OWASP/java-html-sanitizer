@@ -49,6 +49,7 @@ import static org.owasp.shim.Java8Shim.j8;
 @NotThreadSafe
 class ElementAndAttributePolicyBasedSanitizerPolicy
     implements HtmlSanitizer.Policy,
+               HtmlSanitizer.PreprocessedPolicy,
                TagBalancingHtmlStreamEventReceiver.TextSuppressionPolicy,
                TagBalancingHtmlStreamEventReceiver.OpenTagOutputPolicy,
                TagBalancingHtmlStreamEventReceiver.PushedOutTablePolicy,
@@ -67,6 +68,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   final Set<String> disallowedTextContainers;
   private final HtmlStreamEventReceiver out;
+  private final HtmlStreamEventProcessor preprocessor;
   /**
    * True to skip textual content.  Used to ignore the content of embedded CDATA
    * content that is not meant to be human-readable.
@@ -285,8 +287,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       HtmlStreamEventReceiver out,
       Map<String, ElementAndAttributePolicies> elAndAttrPolicies,
       Set<String> allowedTextContainers,
-      Set<String> disallowedTextContainers) {
+      Set<String> disallowedTextContainers,
+      HtmlStreamEventProcessor preprocessor) {
     this.out = out;
+    this.preprocessor = preprocessor;
     this.elAndAttrPolicies = j8().mapCopyOf(elAndAttrPolicies);
     this.allowedTextContainers = j8().setCopyOf(allowedTextContainers);
     this.disallowedTextContainers = j8().setCopyOf(disallowedTextContainers);
@@ -295,6 +299,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       sink = ((HtmlStreamEventReceiverWrapper) sink).underlying;
     }
     this.outIsLibraryRenderer = sink instanceof HtmlStreamRenderer;
+  }
+
+  public HtmlStreamEventProcessor preprocessor() {
+    return preprocessor;
   }
 
   /**

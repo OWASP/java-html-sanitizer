@@ -85,11 +85,19 @@ public final class PolicyFactory
     return preprocessor;
   }
 
-  /** Produces a sanitizer that emits tokens to {@code out}. */
+  /**
+   * Produces a sanitizer that emits tokens to {@code out}.
+   * <p>
+   * Pass it to {@link HtmlSanitizer#sanitize(String, HtmlSanitizer.Policy)},
+   * which also runs any preprocessor from
+   * {@link HtmlPolicyBuilder#withPreprocessor}.  Code that sends events to the
+   * policy itself, or that hides it in a receiver of its own, has to run the
+   * preprocessor itself.
+   */
   public HtmlSanitizer.Policy apply(@Nonnull HtmlStreamEventReceiver out) {
     return new ElementAndAttributePolicyBasedSanitizerPolicy(
         postprocessor.wrap(out), policies, textContainers,
-        disallowedTextContainers);
+        disallowedTextContainers, preprocessor);
   }
 
   /**
@@ -152,8 +160,7 @@ public final class PolicyFactory
         apply(
             HtmlStreamRenderer.create(out, Handler.DO_NOTHING),
             listener,
-            context),
-        preprocessor);
+            context));
     return out.toString();
   }
 

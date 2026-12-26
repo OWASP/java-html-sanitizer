@@ -798,6 +798,11 @@ public class HtmlPolicyBuilder {
    * Pre-processors receive HTML events before the policy, so the policy will
    * be applied to anything they add.
    * Pre-processors are not in the TCB since they cannot bypass the policy.
+   * <p>
+   * {@link PolicyFactory#sanitize(String)} and {@link HtmlSanitizer#sanitize}
+   * run it.  Code that sends events to the policy from {@link #build} or
+   * {@link PolicyFactory#apply} itself, or that wraps that policy in a policy
+   * of its own, has to run the pre-processor itself.
    */
   public HtmlPolicyBuilder withPreprocessor(HtmlStreamEventProcessor pp) {
     this.preprocessor = HtmlStreamEventProcessor.Processors.compose(
