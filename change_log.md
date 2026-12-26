@@ -20,7 +20,7 @@ Most recent at top.
       `toAttributePolicy` a function that vets them.  To allow them on every
       element instead, call
       `allowStyling(CssSchema.union(CssSchema.DEFAULT, extra))`, which
-      follows the two URL settings above.
+      follows the two URL settings above.  GHSA-5595-6v3p-453q.
     * `PolicyFactory.and` can keep less CSS because of that.  A factory that
       allows `style` with a bare `onElements` now counts as using
       `CssSchema.DEFAULT` and its own URL settings, so on those elements the
@@ -34,6 +34,7 @@ Most recent at top.
       of the page belonged to the form from the input.  The end tag of an
       SVG or MathML form inside an HTML form, or of an SVG or MathML form or
       template inside an HTML template, could do the same.
+      GHSA-hfjw-hcgj-385x.
     * To do that, some form markup now changes.  A table in a form no longer
       holds an empty form, except in a `template`, where it does no harm.
       Sometimes the input ends a form that the output has to keep open, as
@@ -50,7 +51,7 @@ Most recent at top.
       policy that allows these and table elements, a browser could close one
       without its end tag.  A link around it, in the output or in the page,
       then did not see its own end tag, and the browser reopened it around
-      the rest of the page.
+      the rest of the page.  GHSA-fxg9-3c4x-hx6v.
     * To do that, table elements and `template`s are now sometimes dropped
       inside an `object`, `applet` or `marquee`.  This applies for the rest
       of the input once the output holds a `template`, or a table element
@@ -69,7 +70,7 @@ Most recent at top.
       `<` starts no tag, but the renderer elides the form feed.  The same held for a
       form feed, or another character the renderer elides, between a `<` and
       a tag that is removed from the text.  Parsed HTML holds no such
-      character by then and was not affected.
+      character by then and was not affected.  GHSA-w86w-3vj4-3qcv.
     * An attribute or element policy that runs out of stack rejects the
       attribute or element, instead of letting a `StackOverflowError` out of
       `sanitize()`.  Java matches a repeated group such as `(?:a|b)*` by
