@@ -56,7 +56,8 @@ Hard rules. Never violate them, never refactor around them.
 ## Change Rules
 
 - Small, single-purpose changes only. No drive-by refactors of parser, policy, or renderer code.
-- Built-in guards must check what custom policies produce, including after `PolicyFactory.and`. Keep guards out of custom join strategies.
+- Attribute guards must check what custom attribute and style URL policies return, and the link `rel` guard what custom element policies leave, including after `PolicyFactory.and`. A new guard extends `PolicyGuard`, which makes it run last and keeps it out of custom join strategies.
+- A check or processor that a builder configures must run on every path that uses the policy: `sanitize`, `build` and `apply`, with and without a listener.
 - If a guard depends on the policy for another attribute, check that policy again after `PolicyFactory.and`, even when only one factory supplies the guard.
 - Normalization after validation, including characters the renderer elides, must not create syntax the policy would reject. Test values supplied by event callers and preprocessors as well as parsed HTML; do not rely on the lexer to make policy inputs safe.
 - Any change touching parsing, policy enforcement, rendering, encoding, URL handling, or CSS handling requires new regression tests with hostile payloads, not just benign inputs. Where the code walks the input recursively, keeps state per token, or re-scans what it has already seen, one of those tests runs at hostile size, hundreds of thousands of nested or repeated tokens, and shows no error and linear time. Size it to pass with the test JVM at `-Xmx256m` (`./mvnw test -DargLine=-Xmx256m`): surefire sets no heap, so a test needing a gigabyte passes CI and fails on smaller machines.

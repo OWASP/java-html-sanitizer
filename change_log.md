@@ -2,21 +2,31 @@
 
 Most recent at top.
   * Next release
+    * A preprocessor from `withPreprocessor(...)` now also runs when you pass
+      a policy from `HtmlPolicyBuilder.build(...)` or `PolicyFactory.apply(...)`
+      to `HtmlSanitizer.sanitize`.  Before, only `PolicyFactory.sanitize` ran
+      it, and the other two skipped it without notice.  If you already pass
+      the same preprocessor object to `HtmlSanitizer.sanitize`, it still runs
+      once.  If you pass a different object that does the same job, both run,
+      so remove one.
+    * The built-in URL, CSS and SVG checks now run after every custom policy.
+      Before, a policy that implements `JoinableAttributePolicy`, or one from
+      `CssSchema.toAttributePolicy` attached to a URL attribute, could run
+      after the check, and what it returned was not checked.
+      Such a policy can now receive a value that the check would reject, such
+      as `javascript:alert(1)`, as other `matching(...)` policies do.  If it
+      builds a new URL from the old one, as a redirector does, it has to check
+      the protocol itself first.  The Javadoc of `matching` shows how.
+    * The check on an SVG animation's `attributeName` also runs after custom
+      policies now, so it checks the name that they return.  A custom policy
+      now sees names that the check would reject, and may replace one with a
+      name that the check allows.
     * When you combine policies with `and()`, an SVG animation can no longer
       change an attribute whose values either policy limits, even if that
       limit applies to just one element.
-    * Built-in URL, CSS and SVG presentation checks now run after custom
-      policies even when those policies implement `JoinableAttributePolicy`.
-      Such a policy used to run after the check, so a URL it returned was
-      not vetted.  It now sees the value before the check, as every other
-      `matching(...)` policy does, and a URL it returns is dropped unless
-      `allowUrlProtocols` allows it.
-      When you combine factories with `and()`, links also get the required
-      `rel` values if a `JoinableElementPolicy` adds a `target`.
-      Applications that implement neither interface are not affected.
-    * When a custom policy rewrites an SVG animation's `attributeName`,
-      the sanitizer now checks that the animation may change the attribute
-      named by the new value.
+    * Links now get their `rel` values when a custom element policy renames
+      another element to `a`, adds `href`, `target` or `rel` in upper case, or
+      is a `JoinableElementPolicy` from another factory joined with `and()`.
     * Docs: the README has Maven and Gradle examples, a Java compatibility
       table, the supported versions policy and a guide to upgrading from
       20240325.1.  The Maven guide recommends pinned versions, no longer

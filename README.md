@@ -307,6 +307,11 @@ The sanitizer applies the policy to whatever a preprocessor emits. The
 preprocessor itself sees HTML that no policy has checked, so treat what it
 receives as untrusted and use only the final sanitized output.
 
+Run the policy with `PolicyFactory.sanitize`, as in the examples above. Up to
+`20261226.1`, `HtmlSanitizer.sanitize` skips the preprocessor of a policy from
+`HtmlPolicyBuilder.build` or `PolicyFactory.apply` unless you pass the
+preprocessor as its third argument. Later versions run it either way.
+
 ## Telemetry
 
 When a policy rejects an element or attribute it notifies an [HtmlChangeListener](https://www.javadoc.io/doc/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer/latest/org/owasp/html/HtmlChangeListener.html).
