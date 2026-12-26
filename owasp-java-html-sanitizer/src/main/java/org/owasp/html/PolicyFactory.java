@@ -55,6 +55,9 @@ public final class PolicyFactory
 
   private final Map<String, ElementAndAttributePolicies> policies;
   private final Map<String, AttributePolicy> globalAttrPolicies;
+  // Null if no factory supplied an attributeName guard.  An empty set
+  // means a guard was supplied but no target is allowed.
+  private final @Nullable Set<String> animatableAttributeNames;
   private final Set<String> textContainers;
   /**
    * Elements in which text is disallowed, from
@@ -70,12 +73,14 @@ public final class PolicyFactory
       Set<String> textContainers,
       Set<String> disallowedTextContainers,
       Map<String, AttributePolicy> globalAttrPolicies,
+      @Nullable Set<String> animatableAttributeNames,
       HtmlStreamEventProcessor preprocessor,
       HtmlStreamEventProcessor postprocessor) {
     this.policies = policies;
     this.textContainers = textContainers;
     this.disallowedTextContainers = disallowedTextContainers;
     this.globalAttrPolicies = globalAttrPolicies;
+    this.animatableAttributeNames = animatableAttributeNames;
     this.preprocessor = preprocessor;
     this.postprocessor = postprocessor;
   }
@@ -89,7 +94,7 @@ public final class PolicyFactory
   public HtmlSanitizer.Policy apply(@Nonnull HtmlStreamEventReceiver out) {
     return new ElementAndAttributePolicyBasedSanitizerPolicy(
         postprocessor.wrap(out), policies, textContainers,
-        disallowedTextContainers);
+        disallowedTextContainers, animatableAttributeNames);
   }
 
   /**
@@ -176,6 +181,10 @@ public final class PolicyFactory
    * factory also allows {@code style} on an element, only what both allow is
    * kept there, whether the other vets it by a schema or by a
    * {@code matching(...)} policy.
+   * <p>
+   * An SVG animation may target only an attribute that every factory
+   * allowing {@code attributeName} lets it target and that the combined
+   * policy allows with any value on every element.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder
@@ -258,6 +267,36 @@ public final class PolicyFactory
     return new PolicyFactory(
         Collections.unmodifiableMap(builder), allTextContainers,
         allDisallowedTextContainers, allGlobalAttrPolicies,
+        animationTargets(f, allGlobalAttrPolicies),
         compositionOfPreprocessors, compositionOfPostprocessors);
+  }
+
+  private @Nullable Set<String> animationTargets(
+      PolicyFactory other, Map<String, AttributePolicy> globals) {
+    Set<String> a = animatableAttributeNames;
+    Set<String> b = other.animatableAttributeNames;
+    if (a == null && b == null) { return null; }
+    Set<String> targets = new HashSet<>(a != null ? a : b);
+    if (a != null && b != null) {
+      // Both guards already require identity policies on every element.
+      targets.retainAll(b);
+      return Collections.unmodifiableSet(targets);
+    }
+    targets.removeIf(
+        name -> globals.get(name) != AttributePolicy.IDENTITY_ATTRIBUTE_POLICY);
+    // The guarded side grants every candidate globally and without
+    // restriction.  Only entries on the other side can narrow one.  A
+    // rejection omitted by compilePolicies leaves no entry to intersect.
+    PolicyFactory unguarded = a == null ? this : other;
+    for (ElementAndAttributePolicies element : unguarded.policies.values()) {
+      if (targets.isEmpty()) { break; }
+      for (Map.Entry<String, AttributePolicy> e
+           : element.attrPolicies.entrySet()) {
+        if (e.getValue() != AttributePolicy.IDENTITY_ATTRIBUTE_POLICY) {
+          targets.remove(e.getKey());
+        }
+      }
+    }
+    return Collections.unmodifiableSet(targets);
   }
 }

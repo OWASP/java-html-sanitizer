@@ -2,6 +2,9 @@
 
 Most recent at top.
   * Next release
+    * When you combine policies with `and()`, SVG animations can no longer
+      change an attribute whose values another policy limits, even if that
+      limit applies to just one element.
     * Built-in URL, CSS and SVG presentation checks now run after custom
       policies even when those policies implement `JoinableAttributePolicy`.
       Such a policy used to run after the check, so a URL it returned was

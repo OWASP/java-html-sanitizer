@@ -1039,7 +1039,7 @@ public class HtmlPolicyBuilder {
         Collections.unmodifiableSet(textContainerSetBuilder),
         Collections.unmodifiableSet(disallowedTextContainerSetBuilder),
         j8().mapCopyOf(compiled.globalAttrPolicies),
-        preprocessor, postprocessor);
+        compiled.animatableAttributeNames, preprocessor, postprocessor);
   }
 
   // Speed up subsequent builds by caching the compiled policies.
@@ -1048,10 +1048,13 @@ public class HtmlPolicyBuilder {
   private static final class CompiledState {
     final Map<String, AttributePolicy> globalAttrPolicies;
     final Map<String, ElementAndAttributePolicies> compiledPolicies;
+    final @Nullable Set<String> animatableAttributeNames;
 
     CompiledState(
         Map<String, AttributePolicy> globalAttrPolicies,
-        Map<String, ElementAndAttributePolicies> compiledPolicies) {
+        Map<String, ElementAndAttributePolicies> compiledPolicies,
+        @Nullable Set<String> animatableAttributeNames) {
+      this.animatableAttributeNames = animatableAttributeNames;
       this.globalAttrPolicies = globalAttrPolicies;
       this.compiledPolicies = compiledPolicies;
     }
@@ -1097,6 +1100,7 @@ public class HtmlPolicyBuilder {
       }
     }
 
+    Set<String> animationTargets;
     // Add guards on top of any custom policies.
     {
       final AttributePolicy urlAttributePolicy =
@@ -1129,9 +1133,10 @@ public class HtmlPolicyBuilder {
           }
         }
       }
+      animationTargets = j8().setCopyOf(animatableAttributeNames);
       AttributeGuardIntermediates intermediates = new AttributeGuardIntermediates(
           urlAttributePolicy, this.styleUrlPolicy, this.stylingPolicySchema,
-          j8().setCopyOf(animatableAttributeNames));
+          animationTargets);
       for (Map.Entry<String, AttributePolicy> e
            : globalAttrPolicies.entrySet()) {
         AttributeGuardMaker guardMaker = guardMakerFor(e.getKey());
@@ -1175,6 +1180,7 @@ public class HtmlPolicyBuilder {
 
     Map<String, ElementAndAttributePolicies> policiesBuilder
         = new HashMap<>();
+    boolean guardsAttributeName = allowsAttributeName(globalAttrPolicies);
     for (Map.Entry<String, ElementPolicy> e : elPolicies.entrySet()) {
       String elementName = e.getKey();
       ElementPolicy elPolicy = e.getValue();
@@ -1211,6 +1217,8 @@ public class HtmlPolicyBuilder {
         }
       }
 
+      guardsAttributeName = guardsAttributeName
+          || allowsAttributeName(attrsBuilder);
       policiesBuilder.put(
           elementName,
           new ElementAndAttributePolicies(
@@ -1221,8 +1229,24 @@ public class HtmlPolicyBuilder {
       );
     }
     compiledState = new CompiledState(
-        globalAttrPolicies, Collections.unmodifiableMap(policiesBuilder));
+        globalAttrPolicies, Collections.unmodifiableMap(policiesBuilder),
+        guardsAttributeName ? animationTargets : null);
     return compiledState;
+  }
+
+  // Both spellings can survive HtmlLexer.canonicalAttributeName.
+  static final Set<String> ATTRIBUTE_NAME_KEYS =
+      j8().setOf("attributeName", "attributename");
+
+  private static boolean allowsAttributeName(
+      Map<String, AttributePolicy> attrs) {
+    for (String name : ATTRIBUTE_NAME_KEYS) {
+      AttributePolicy p = attrs.get(name);
+      if (p != null && p != AttributePolicy.REJECT_ALL_ATTRIBUTE_POLICY) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private HtmlTagSkipType getHtmlTagSkipType(String elementName) {
