@@ -136,7 +136,8 @@ public final class HtmlSanitizer {
    *     It receives the events first.  The preprocessors that the policy
    *     brings from its builder run after it.  One of those that is also given
    *     here, alone or in a {@link HtmlStreamEventProcessor.Processors#compose
-   *     composition}, runs only once, in the place that the builder gives it.
+   *     composition}, does not run an extra time.  It runs where the builder
+   *     has it.
    */
   public static void sanitize(
       @Nullable String html, final Policy policy,

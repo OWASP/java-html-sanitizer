@@ -535,7 +535,8 @@ public final class CssSchema {
    * builder's vets what it returns, so a property has to pass both schemas.
    * {@code urlRewriter} likewise runs before the
    * {@link HtmlPolicyBuilder#allowUrlsInStyles} policy and the protocol
-   * check, and each of them can drop the URL it returns.  A policy attached here therefore restricts the
+   * check, and each of them can drop the URL it returns.  It also receives
+   * URLs in properties that the builder's schema then drops.  A policy attached here therefore restricts the
    * element it is attached to; it cannot grant it a property the global
    * schema withholds.
    *

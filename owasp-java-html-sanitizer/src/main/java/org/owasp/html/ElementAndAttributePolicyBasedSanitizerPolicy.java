@@ -69,6 +69,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   final Set<String> disallowedTextContainers;
   private final HtmlStreamEventReceiver out;
   private final HtmlStreamEventProcessor preprocessor;
+  /** Adds rel values to an element that a policy renamed to {@code a}. */
+  private final @Nullable ElementPolicy linkGuard;
   /**
    * True to skip textual content.  Used to ignore the content of embedded CDATA
    * content that is not meant to be human-readable.
@@ -292,6 +294,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     this.out = out;
     this.preprocessor = preprocessor;
     this.elAndAttrPolicies = j8().mapCopyOf(elAndAttrPolicies);
+    this.linkGuard = HtmlPolicyBuilder.linkGuard(elAndAttrPolicies);
     this.allowedTextContainers = j8().setCopyOf(allowedTextContainers);
     this.disallowedTextContainers = j8().setCopyOf(disallowedTextContainers);
     HtmlStreamEventReceiver sink = out;
@@ -1984,6 +1987,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         adjustedElementName = outIsLibraryRenderer
             ? HtmlStreamRenderer.safeName(adjustedElementName)
             : HtmlLexer.canonicalElementName(adjustedElementName);
+        if (linkGuard != null
+            && "a".equals(adjustedElementName) && !"a".equals(elementName)) {
+          linkGuard.apply(adjustedElementName, attrs);
+        }
       }
     } else {
       adjustedElementName = null;

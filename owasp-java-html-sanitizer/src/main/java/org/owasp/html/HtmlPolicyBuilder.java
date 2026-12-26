@@ -679,8 +679,8 @@ public class HtmlPolicyBuilder {
    * but which does not allow content to escape its clipping context.
    * <p>
    * That is the reason
-   * {@link CssSchema#DEFAULT} withholds every property that changes how an
-   * element takes part in page layout: {@code display}, {@code position},
+   * {@link CssSchema#DEFAULT} withholds the properties that position, stack
+   * or hide an element or choose its layout mode: {@code display}, {@code position},
    * {@code float}, {@code clear}, {@code overflow}, {@code z-index},
    * {@code opacity}, {@code visibility}, the offsets, and the flexbox, grid
    * and {@code transform} families.  Note that this excludes {@code display:block} just as it excludes
@@ -1263,7 +1263,7 @@ public class HtmlPolicyBuilder {
       allowed = allowed || allowsAttributeName(p.attrPolicies);
     }
     if (!allowed) { return; }
-    AttributePolicy guard = new AttributeNameGuard(
+    AttributeNameGuard guard = new AttributeNameGuard(
         animatableAttributeNames(globalAttrPolicies, elementAttrPolicies));
     addAttributeNameGuard(globalAttrPolicies, guard);
     for (Map.Entry<String, ElementAndAttributePolicies> e
@@ -1279,30 +1279,14 @@ public class HtmlPolicyBuilder {
   }
 
   /**
-   * Gives elements that a custom policy may rename to {@code a} the rels that
-   * the combined policy requires on {@code a}, in policies that
-   * {@link PolicyFactory#and} combined.
-   *
-   * @param policies the combined element policies.  Modified in place.
+   * The guard that adds {@code rel} values to {@code a} under the given
+   * policies, for elements that a custom policy renames to {@code a}, or null
+   * if the policies do not allow {@code a}.
    */
-  static void guardRenamedLinks(
+  static @Nullable ElementPolicy linkGuard(
       Map<String, ElementAndAttributePolicies> policies) {
     ElementAndAttributePolicies link = policies.get("a");
-    RelsOnLinksPolicy linkGuard =
-        link != null ? relsGuardOf(link.elPolicy) : null;
-    if (linkGuard == null) { return; }
-    ElementPolicy guard = RelsOnLinksPolicy.create(
-        linkGuard.extra, linkGuard.skip, true);
-    for (Map.Entry<String, ElementAndAttributePolicies> e
-         : policies.entrySet()) {
-      ElementAndAttributePolicies p = e.getValue();
-      if (p != link
-          && !ElementPolicy.IDENTITY_ELEMENT_POLICY.equals(p.elPolicy)) {
-        e.setValue(new ElementAndAttributePolicies(
-            p.elementName, ElementPolicy.Util.join(p.elPolicy, guard),
-            p.attrPolicies, p.htmlTagSkipType));
-      }
-    }
+    return link != null ? relsGuardOf(link.elPolicy) : null;
   }
 
   private static @Nullable RelsOnLinksPolicy relsGuardOf(ElementPolicy policy) {
@@ -1332,10 +1316,9 @@ public class HtmlPolicyBuilder {
   }
 
   private static void addAttributeNameGuard(
-      Map<String, AttributePolicy> attrPolicies, AttributePolicy guard) {
+      Map<String, AttributePolicy> attrPolicies, AttributeNameGuard guard) {
     for (String name : ATTRIBUTE_NAME_SPELLINGS) {
-      attrPolicies.computeIfPresent(
-          name, (k, policy) -> AttributePolicy.Util.join(policy, guard));
+      attrPolicies.computeIfPresent(name, (k, policy) -> guard.addTo(policy));
     }
   }
 
@@ -1399,7 +1382,8 @@ public class HtmlPolicyBuilder {
      * hand the guard an {@code https:} URL that carries the unvetted one to the
      * redirector.  Such a policy should vet the protocol itself first, for
      * example by putting a {@link FilterUrlByProtocolAttributePolicy} ahead
-     * of it:
+     * of it.  A joinable policy cannot do that, since it runs after all the
+     * others:
      *
      * <pre>{@code
      * AttributePolicy vetProtocol = new FilterUrlByProtocolAttributePolicy(
@@ -1593,6 +1577,24 @@ public class HtmlPolicyBuilder {
     getJoinStrategy() {
       return INTERSECT;
     }
+
+    /**
+     * Narrows the guard that ends a joined policy.  Joining the policy again
+     * instead would hand an application's join strategy what it returned the
+     * first time.
+     */
+    AttributePolicy addTo(AttributePolicy policy) {
+      if (policy instanceof JoinedAttributePolicy) {
+        List<AttributePolicy> parts = new ArrayList<>(
+            ((JoinedAttributePolicy) policy).policies);
+        int last = parts.size() - 1;
+        if (parts.get(last) instanceof AttributeNameGuard) {
+          parts.set(last, AttributePolicy.Util.join(parts.get(last), this));
+          return new JoinedAttributePolicy(parts);
+        }
+      }
+      return AttributePolicy.Util.join(policy, this);
+    }
   }
 
   private static final class RelsOnLinksPolicy extends PolicyGuard
@@ -1669,9 +1671,8 @@ public class HtmlPolicyBuilder {
     }
 
     public String apply(String elementName, List<String> attrs) {
-      if (hasLinkUrl(attrs)
-          && (!onlyIfRenamed
-              || "a".equals(Strings.toLowerCase(elementName)))) {
+      if ((!onlyIfRenamed || "a".equals(Strings.toLowerCase(elementName)))
+          && hasLinkUrl(attrs)) {
         // It's a link.
         boolean hasTarget = indexOfAttributeValue("target", attrs) >= 0;
         if (hasTarget || !extra.isEmpty()) {

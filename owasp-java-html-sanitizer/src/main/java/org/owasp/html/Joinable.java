@@ -114,8 +114,10 @@ interface Joinable<T> {
 
       uniq.addAll(joinGroups(custom));
       Set<T> last = joinGroups(guards);
-      uniq.removeAll(last);  // A custom policy may equal a guard.
-      uniq.addAll(last);
+      for (T guard : last) {
+        uniq.remove(guard);  // A custom policy may equal a guard.
+        uniq.add(guard);
+      }
       uniq.remove(identityValue);
 
       switch (uniq.size()) {

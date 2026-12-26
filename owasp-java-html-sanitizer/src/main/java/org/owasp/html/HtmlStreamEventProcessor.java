@@ -2,9 +2,10 @@
 
 package org.owasp.html;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
@@ -83,27 +84,38 @@ public interface HtmlStreamEventProcessor {
      */
     static HtmlStreamEventProcessor composeWithoutRepeats(
         HtmlStreamEventProcessor g, HtmlStreamEventProcessor f) {
+      if (g == IDENTITY) { return f; }
+      if (f == IDENTITY) { return g; }
       Set<HtmlStreamEventProcessor> partsOfF =
           Collections.newSetFromMap(new IdentityHashMap<>());
-      partsOf(f, partsOfF);
-      List<HtmlStreamEventProcessor> partsOfG = new ArrayList<>();
-      partsOf(g, partsOfG);
+      partsOfF.addAll(partsOf(f));
       HtmlStreamEventProcessor kept = IDENTITY;
-      for (HtmlStreamEventProcessor part : partsOfG) {
+      for (HtmlStreamEventProcessor part : partsOf(g)) {
         if (!partsOfF.contains(part)) { kept = compose(kept, part); }
       }
       return compose(kept, f);
     }
 
-    private static void partsOf(
-        HtmlStreamEventProcessor p,
-        Collection<? super HtmlStreamEventProcessor> parts) {
-      if (p instanceof Composition) {
-        partsOf(((Composition) p).g, parts);
-        partsOf(((Composition) p).f, parts);
-      } else {
-        parts.add(p);
+    /**
+     * The processors that p composes, first to run first.  This walk and the
+     * loop in {@link Composition#wrap} do not recurse, since a builder can
+     * have any number of processors.
+     */
+    private static List<HtmlStreamEventProcessor> partsOf(
+        HtmlStreamEventProcessor p) {
+      List<HtmlStreamEventProcessor> parts = new ArrayList<>();
+      Deque<HtmlStreamEventProcessor> todo = new ArrayDeque<>();
+      todo.push(p);
+      while (!todo.isEmpty()) {
+        HtmlStreamEventProcessor next = todo.pop();
+        if (next instanceof Composition) {
+          todo.push(((Composition) next).f);
+          todo.push(((Composition) next).g);
+        } else {
+          parts.add(next);
+        }
       }
+      return parts;
     }
 
     private static final class Composition implements HtmlStreamEventProcessor {
@@ -116,7 +128,12 @@ public interface HtmlStreamEventProcessor {
       }
 
       public HtmlStreamEventReceiver wrap(HtmlStreamEventReceiver sink) {
-        return g.wrap(f.wrap(sink));
+        List<HtmlStreamEventProcessor> parts = partsOf(this);
+        HtmlStreamEventReceiver wrapped = sink;
+        for (int i = parts.size(); --i >= 0;) {
+          wrapped = parts.get(i).wrap(wrapped);
+        }
+        return wrapped;
       }
 
       @Override

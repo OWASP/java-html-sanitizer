@@ -189,10 +189,13 @@ public final class PolicyFactory
    * {@link ElementPolicy} does to attributes is not considered, and neither is
    * a {@code disallowAttributes(...).onElements(...)} in one factory if the
    * other allows the attribute globally, since that allows it on the element
-   * too.
+   * too.  Each factory's own limits on what its animations may target stay in
+   * force.
    * <p>
    * An element that a custom element policy renames to {@code a} gets the
-   * {@code rel} values that the combined policy requires on {@code a}.
+   * {@code rel} values that the combined policy requires on {@code a}.  If
+   * neither factory allows {@code a} itself, it gets those of the factories
+   * that have a custom policy for the element.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder
@@ -270,7 +273,6 @@ public final class PolicyFactory
     // animation change.
     allGlobalAttrPolicies = new HashMap<>(allGlobalAttrPolicies);
     HtmlPolicyBuilder.guardAnimationTargets(allGlobalAttrPolicies, builder);
-    HtmlPolicyBuilder.guardRenamedLinks(builder);
     HtmlStreamEventProcessor compositionOfPreprocessors
         = HtmlStreamEventProcessor.Processors.compose(
             this.preprocessor, f.preprocessor);
