@@ -105,13 +105,14 @@ receives fixes.
    `Sanitizers.LINKS.and(yours)` can now keep links that `20240325.1`
    dropped. If a factory must keep URLs relative, call
    `allowOnlyRelativeUrls()` on its builder.
-4. **Custom URL checks see the URL as written.** Since `20260921.1`,
-   `matching(...)` policies on URL attributes such as `href` run before the
-   URL protocol check, not after it. The URL can have spaces around it or be
-   a `javascript:` URL. A check such as `url.startsWith("https://blocked.example/")`
-   can now miss a URL with a space in front, so trim the URL first. Prefix
-   checks also miss `HTTPS://`. It is safer to parse the URL and allow only
-   the schemes and hosts you expect.
+4. **Custom URL checks run before the protocol check.** Since `20260921.1`,
+   `matching(...)` policies on URL attributes such as `href` can be given a
+   `javascript:` URL. From `20260921.1` to `20261226.1` they also see any
+   spaces around the URL, so a check such as
+   `url.startsWith("https://blocked.example/")` can miss a URL with a space in
+   front. Trim the URL first in those releases. Later releases trim it for
+   you. Prefix checks also miss `HTTPS://`. It is safer to parse the URL and
+   allow only the schemes and hosts you expect.
    If a policy rewrites URLs, put a `FilterUrlByProtocolAttributePolicy`
    ahead of it, as the Javadoc of `matching` shows.
 5. Run your policies against representative HTML and compare the rendered

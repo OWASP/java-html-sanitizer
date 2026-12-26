@@ -676,13 +676,13 @@ class HtmlPolicyBuilderTest {
 
   /**
    * Issue #454.  A matching policy on a URL attribute runs before the
-   * protocol guard, so it sees the value as written, after entity decoding
-   * but before the guard trims whitespace and percent-encodes parentheses,
-   * and before the guard has rejected anything.  A pattern that expects the
-   * normalized form rejects the raw one, which fails closed.
+   * protocol guard, so it sees the value after entity decoding and trimming
+   * but before the guard percent-encodes parentheses, and before the guard
+   * has rejected anything.  A pattern that expects the normalized form, or
+   * the whitespace around the URL, rejects the value, which fails closed.
    */
   @Test
-  void testMatchingPoliciesSeeTheUrlAsWrittenBeforeTheProtocolGuard() {
+  void testMatchingPoliciesSeeTheTrimmedUrlBeforeTheProtocolGuard() {
     List<String> seen = new ArrayList<>();
     AttributePolicy record = (elementName, attributeName, value) -> {
       seen.add(value);
@@ -701,27 +701,251 @@ class HtmlPolicyBuilderTest {
             .allowUrlProtocols("http"),
             links));
     assertEquals(
-        Arrays.asList(" http://example.com/a(b) ", "javascript:alert(1)"),
+        Arrays.asList("http://example.com/a(b)", "javascript:alert(1)"),
         seen);
 
     Pattern normalized = Pattern.compile("http://example\\.com/a%28b%29");
-    Pattern asWritten = Pattern.compile(" http://example\\.com/a\\(b\\) ");
-    assertEquals(
-        "xy",
-        apply(
-            new HtmlPolicyBuilder()
-            .allowElements("a")
-            .allowAttributes("href").matching(normalized).onElements("a")
-            .allowUrlProtocols("http"),
-            links));
+    Pattern untrimmed = Pattern.compile(" http://example\\.com/a\\(b\\) ");
+    Pattern trimmed = Pattern.compile("http://example\\.com/a\\(b\\)");
+    for (Pattern rejects : Arrays.asList(normalized, untrimmed)) {
+      assertEquals(
+          "xy",
+          apply(
+              new HtmlPolicyBuilder()
+              .allowElements("a")
+              .allowAttributes("href").matching(rejects).onElements("a")
+              .allowUrlProtocols("http"),
+              links));
+    }
     assertEquals(
         "<a href=\"http://example.com/a%28b%29\">x</a>y",
         apply(
             new HtmlPolicyBuilder()
             .allowElements("a")
-            .allowAttributes("href").matching(asWritten).onElements("a")
+            .allowAttributes("href").matching(trimmed).onElements("a")
             .allowUrlProtocols("http"),
             links));
+  }
+
+  /** Whitespace that the URL protocol guard trims, as HTML source. */
+  private static final List<String> URL_PADDING = Collections.unmodifiableList(
+      Arrays.asList(" ", "&#9;", "&#10;", "&#12;", "&#13;", " &#13;&#10;&#9; "));
+
+  /** Rejects by prefix, as a blocklist written for trimmed URLs does. */
+  private static final AttributePolicy NOT_BLOCKED =
+      (elementName, attributeName, value) ->
+          value.startsWith("https://blocked.example/") ? null : value;
+
+  private static HtmlPolicyBuilder httpsLinks() {
+    return new HtmlPolicyBuilder()
+        .allowElements("a")
+        .allowUrlProtocols("https");
+  }
+
+  /**
+   * Issue #555.  The guard trims a URL after the matching policies ran, so a
+   * policy has to see it trimmed too, or whitespace would carry a URL past a
+   * check on how it starts.  That holds wherever the policy was attached.
+   */
+  @Test
+  void testWhitespaceDoesNotCarryAUrlPastAMatchingPolicy() {
+    PolicyFactory perElement = httpsLinks()
+        .allowAttributes("href").matching(NOT_BLOCKED).onElements("a")
+        .toFactory();
+    PolicyFactory global = httpsLinks()
+        .allowAttributes("href").matching(NOT_BLOCKED).globally()
+        .toFactory();
+    PolicyFactory plain = httpsLinks()
+        .allowAttributes("href").onElements("a")
+        .toFactory();
+    PolicyFactory plainGlobal = httpsLinks()
+        .allowAttributes("href").globally()
+        .toFactory();
+    PolicyFactory otherRule = httpsLinks()
+        .allowAttributes("href").matching(Pattern.compile("(?s).*example.*"))
+        .onElements("a")
+        .toFactory();
+    PolicyFactory otherGlobalRule = httpsLinks()
+        .allowAttributes("href").matching(Pattern.compile("(?s).*example.*"))
+        .globally()
+        .toFactory();
+
+    Map<String, PolicyFactory> factories = new LinkedHashMap<>();
+    factories.put("per element", perElement);
+    factories.put("global", global);
+    factories.put(
+        "per element, and any value globally",
+        httpsLinks()
+        .allowAttributes("href").matching(NOT_BLOCKED).onElements("a")
+        .allowAttributes("href").globally()
+        .toFactory());
+    factories.put(
+        "per element, and another rule globally",
+        httpsLinks()
+        .allowAttributes("href").matching(NOT_BLOCKED).onElements("a")
+        .allowAttributes("href").matching(Pattern.compile("(?s).*example.*"))
+        .globally()
+        .toFactory());
+    int i = 0;
+    for (PolicyFactory rule : Arrays.asList(perElement, global)) {
+      for (PolicyFactory other : Arrays.asList(
+               plain, plainGlobal, otherRule, otherGlobalRule,
+               Sanitizers.LINKS, perElement, global)) {
+        factories.put("rule.and(other) " + i, rule.and(other));
+        factories.put("other.and(rule) " + i, other.and(rule));
+        ++i;
+      }
+    }
+
+    for (Map.Entry<String, PolicyFactory> e : factories.entrySet()) {
+      for (String before : URL_PADDING) {
+        for (String after : URL_PADDING) {
+          String blocked = e.getValue().sanitize(
+              "<a href=\"" + before + "https://blocked.example/" + after
+              + "\">x</a>");
+          assertFalse(
+              blocked.contains("blocked.example"),
+              e.getKey() + " [" + before + "]: " + blocked);
+          String ok = e.getValue().sanitize(
+              "<a href=\"" + before + "https://ok.example/" + after
+              + "\">x</a>");
+          assertTrue(
+              ok.contains(" href=\"https://ok.example/\""),
+              e.getKey() + " [" + before + "]: " + ok);
+        }
+      }
+    }
+  }
+
+  /**
+   * Issue #555.  Every attribute whose guard trims the value trims it for the
+   * matching policies as well, whatever the case of a namespaced name.
+   */
+  @Test
+  void testMatchingPoliciesSeeTrimmedValuesOnEveryUrlAttribute() {
+    for (String attributeName : new String[] {
+        "action", "archive", "attributionsrc", "background", "cite",
+        "classid", "codebase", "data", "dsync", "formaction", "href", "icon",
+        "imagesrcset", "longdesc", "manifest", "ping", "poster", "profile",
+        "src", "srcset", "usemap", "xlink:href", "XLINK:HREF",
+    }) {
+      List<String> seen = new ArrayList<>();
+      PolicyFactory f = new HtmlPolicyBuilder()
+          .allowElements("img")
+          .allowUrlProtocols("https")
+          .allowAttributes(attributeName)
+              .matching((elementName, name, value) -> {
+                seen.add(value);
+                return value;
+              })
+              .onElements("img")
+          .toFactory();
+      assertEquals(
+          "<img " + attributeName + "=\"https://ok.example/\" />",
+          f.sanitize("<img " + attributeName
+                     + "=\"&#10; https://ok.example/ &#9;\">"));
+      assertEquals(Arrays.asList("https://ok.example/"), seen, attributeName);
+    }
+  }
+
+  /** Issue #555.  Only URL attributes are trimmed. */
+  @Test
+  void testMatchingPoliciesSeeOtherAttributesAsWritten() {
+    for (String attributeName : new String[] { "title", "style", "fill" }) {
+      List<String> seen = new ArrayList<>();
+      new HtmlPolicyBuilder()
+          .allowElements("img")
+          .allowAttributes(attributeName)
+              .matching((elementName, name, value) -> {
+                seen.add(value);
+                return value;
+              })
+              .onElements("img")
+          .toFactory()
+          .sanitize("<img " + attributeName + "=\" red \">");
+      assertEquals(Arrays.asList(" red "), seen, attributeName);
+    }
+  }
+
+  /**
+   * Issue #555.  A value that a preprocessor supplies did not pass through
+   * the lexer and is trimmed all the same.  A control character that is not
+   * HTML whitespace is not trimmed, so a check on how the URL starts misses
+   * it, but the guard then rejects the protocol that the character is part of.
+   */
+  @Test
+  void testMatchingPoliciesSeeTrimmedUrlsFromAPreprocessor() {
+    String[] supplied = new String[1];
+    PolicyFactory f = httpsLinks()
+        .allowAttributes("href").matching(NOT_BLOCKED).onElements("a")
+        .withPreprocessor(r -> new HtmlStreamEventReceiverWrapper(r) {
+          @Override
+          public void openTag(String elementName, List<String> attrs) {
+            super.openTag(
+                elementName,
+                new ArrayList<>(Arrays.asList("href", supplied[0])));
+          }
+        })
+        .toFactory();
+    supplied[0] = "\t\r\n\f https://blocked.example/ ";
+    assertEquals("x", f.sanitize("<a>x</a>"));
+    supplied[0] = "\t\r\n\f https://ok.example/ ";
+    assertEquals(
+        "<a href=\"https://ok.example/\">x</a>", f.sanitize("<a>x</a>"));
+    for (String control : new String[] { "\0", "\1", "\13", "\37" }) {
+      supplied[0] = " " + control + "https://blocked.example/";
+      assertEquals("x", f.sanitize("<a>x</a>"));
+    }
+  }
+
+  /**
+   * Issue #555.  Combining factories does not repeat a policy they share, so
+   * a rewriting policy still rewrites a URL once, and it gets the trimmed one.
+   */
+  @Test
+  void testARewritingPolicyRewritesTheTrimmedUrlOnce() {
+    AttributePolicy redirector = (elementName, attributeName, url) ->
+        "https://example.com/go?u=" + url;
+    PolicyFactory a = httpsLinks()
+        .allowAttributes("href").matching(redirector).onElements("a")
+        .toFactory();
+    PolicyFactory b = httpsLinks()
+        .allowAttributes("href").matching(redirector).matching(NOT_BLOCKED)
+        .onElements("a")
+        .toFactory();
+    for (PolicyFactory f : Arrays.asList(a, b, a.and(a), a.and(b), b.and(a))) {
+      assertEquals(
+          "<a href=\"https://example.com/go?u&#61;/p\">x</a>",
+          f.sanitize("<a href=\" /p \">x</a>"));
+    }
+  }
+
+  /**
+   * Issue #555.  The CSS code trims the URLs in a style before the policy
+   * given to allowUrlsInStyles sees them, however the whitespace is spelled.
+   */
+  @Test
+  void testWhitespaceDoesNotCarryAStyleUrlPastItsPolicy() {
+    PolicyFactory f = new HtmlPolicyBuilder()
+        .allowElements("p", "svg", "path")
+        .allowStyling()
+        .allowAttributes("fill").onElements("path")
+        .allowUrlsInStyles(NOT_BLOCKED)
+        .allowUrlProtocols("https")
+        .toFactory();
+    for (String space : new String[] { " ", "\\20 ", "\\9 ", "\\a ", "\\d " }) {
+      String url = space + "https://blocked.example/";
+      for (String css : new String[] {
+          "url('" + url + "')", "url(" + url + ")", "'" + url + "'" }) {
+        assertEquals(
+            "<p>x</p>",
+            f.sanitize(
+                "<p style=\"background-image:" + css + "\">x</p>"), css);
+      }
+      assertEquals(
+          "<svg><path></path></svg>",
+          f.sanitize("<svg><path fill=\"url('" + url + "')\"></path></svg>"));
+    }
   }
 
   /**
