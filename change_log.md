@@ -2,6 +2,10 @@
 
 Most recent at top.
   * Next release
+    * Built-in URL, CSS and SVG presentation checks now run after custom
+      policies even when those policies implement `JoinableAttributePolicy`.
+      When you combine factories with `and()`, links also get the required
+      `rel` values if a `JoinableElementPolicy` adds a `target`.
     * Docs: the README has Maven and Gradle examples, a Java compatibility
       table, the supported versions policy and a guide to upgrading from
       20240325.1.  The Maven guide recommends pinned versions, no longer

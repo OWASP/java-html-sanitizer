@@ -41,7 +41,8 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
  * ones to reduce the attack-surface.
  */
 @TCB
-final class StylingPolicy implements JoinableAttributePolicy {
+final class StylingPolicy extends PolicyGuard
+    implements JoinableAttributePolicy {
 
   private static final String HEX_DIGITS = "0123456789abcdef";
 

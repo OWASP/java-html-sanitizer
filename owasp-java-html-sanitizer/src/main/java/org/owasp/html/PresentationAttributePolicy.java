@@ -32,7 +32,8 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
  * URL in the value is rejected, the whole value is dropped.
  */
 @TCB
-final class PresentationAttributePolicy implements JoinableAttributePolicy {
+final class PresentationAttributePolicy extends PolicyGuard
+    implements JoinableAttributePolicy {
 
   /**
    * The CSS functions a value may call, lower-cased.  None of them takes a

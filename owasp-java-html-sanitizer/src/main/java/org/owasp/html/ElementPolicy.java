@@ -66,8 +66,10 @@ import org.owasp.html.Joinable.JoinHelper;
     private Util() { /* uninstantiable */ }
 
     /**
-     * Given zero or more element policies, returns an element policy equivalent
-     * to applying them in order failing early if any of them fails.
+     * Applies the policies in order, stopping at the first rejection.
+     * Joinable policies run after ordinary policies, grouped by join
+     * strategy in order of first occurrence.  Built-in guards are grouped
+     * separately and run last.
      */
     public static final ElementPolicy join(ElementPolicy... policies) {
       PolicyJoiner joiner = new PolicyJoiner();
