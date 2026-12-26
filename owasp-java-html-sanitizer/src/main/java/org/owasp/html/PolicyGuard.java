@@ -6,6 +6,8 @@ package org.owasp.html;
  * A check that a builder installs, which must see the result of all custom
  * policies.  Only classes in this package can extend this one, so
  * implementing a public joinable interface is not enough to run last.
+ * Subclasses must be joinable, with a strategy that keeps every restriction of
+ * the guards it joins.
  */
 abstract class PolicyGuard {
   /**

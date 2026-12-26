@@ -531,9 +531,11 @@ public final class CssSchema {
    * }</pre>
    *
    * <p>If an element also gets a {@code style} policy from
-   * {@link HtmlPolicyBuilder#allowStyling()}, the two are joined, and joining
-   * narrows: the schemas intersect, and both rewriters run in turn, so either
-   * one can drop a URL.  A policy attached here therefore restricts the
+   * {@link HtmlPolicyBuilder#allowStyling()}, this one runs first and the
+   * builder's vets what it returns, so a property has to pass both schemas.
+   * {@code urlRewriter} likewise runs before the
+   * {@link HtmlPolicyBuilder#allowUrlsInStyles} policy and the protocol
+   * check, and each of them can drop the URL it returns.  A policy attached here therefore restricts the
    * element it is attached to; it cannot grant it a property the global
    * schema withholds.
    *

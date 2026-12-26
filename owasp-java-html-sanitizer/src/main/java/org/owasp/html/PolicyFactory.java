@@ -184,8 +184,15 @@ public final class PolicyFactory
    * kept there, whether the other vets it by a schema or by a
    * {@code matching(...)} policy.
    * <p>
-   * An SVG animation may target only an attribute that the combined policy
-   * allows with any value on every element.
+   * An SVG animation may target only an attribute that the combined attribute
+   * policies allow with any value on every element.  What an
+   * {@link ElementPolicy} does to attributes is not considered, and neither is
+   * a {@code disallowAttributes(...).onElements(...)} in one factory if the
+   * other allows the attribute globally, since that allows it on the element
+   * too.
+   * <p>
+   * An element that a custom element policy renames to {@code a} gets the
+   * {@code rel} values that the combined policy requires on {@code a}.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder
@@ -263,6 +270,7 @@ public final class PolicyFactory
     // animation change.
     allGlobalAttrPolicies = new HashMap<>(allGlobalAttrPolicies);
     HtmlPolicyBuilder.guardAnimationTargets(allGlobalAttrPolicies, builder);
+    HtmlPolicyBuilder.guardRenamedLinks(builder);
     HtmlStreamEventProcessor compositionOfPreprocessors
         = HtmlStreamEventProcessor.Processors.compose(
             this.preprocessor, f.preprocessor);

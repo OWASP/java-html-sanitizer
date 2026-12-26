@@ -1278,6 +1278,47 @@ public class HtmlPolicyBuilder {
     }
   }
 
+  /**
+   * Gives elements that a custom policy may rename to {@code a} the rels that
+   * the combined policy requires on {@code a}, in policies that
+   * {@link PolicyFactory#and} combined.
+   *
+   * @param policies the combined element policies.  Modified in place.
+   */
+  static void guardRenamedLinks(
+      Map<String, ElementAndAttributePolicies> policies) {
+    ElementAndAttributePolicies link = policies.get("a");
+    RelsOnLinksPolicy linkGuard =
+        link != null ? relsGuardOf(link.elPolicy) : null;
+    if (linkGuard == null) { return; }
+    ElementPolicy guard = RelsOnLinksPolicy.create(
+        linkGuard.extra, linkGuard.skip, true);
+    for (Map.Entry<String, ElementAndAttributePolicies> e
+         : policies.entrySet()) {
+      ElementAndAttributePolicies p = e.getValue();
+      if (p != link
+          && !ElementPolicy.IDENTITY_ELEMENT_POLICY.equals(p.elPolicy)) {
+        e.setValue(new ElementAndAttributePolicies(
+            p.elementName, ElementPolicy.Util.join(p.elPolicy, guard),
+            p.attrPolicies, p.htmlTagSkipType));
+      }
+    }
+  }
+
+  private static @Nullable RelsOnLinksPolicy relsGuardOf(ElementPolicy policy) {
+    if (policy instanceof RelsOnLinksPolicy) {
+      return (RelsOnLinksPolicy) policy;
+    }
+    if (policy instanceof JoinedElementPolicy) {
+      for (ElementPolicy part : ((JoinedElementPolicy) policy).policies) {
+        if (part instanceof RelsOnLinksPolicy) {
+          return (RelsOnLinksPolicy) part;
+        }
+      }
+    }
+    return null;
+  }
+
   /** The names under which a policy can allow attributeName; see HtmlLexer. */
   private static final String[] ATTRIBUTE_NAME_SPELLINGS = {
       "attributeName", "attributename" };
@@ -1465,7 +1506,8 @@ public class HtmlPolicyBuilder {
     /**
      * Allows the given attributes on any elements but filters the
      * attributes' values based on previous calls to {@code matching(...)}.
-     * Global attribute policies are applied after element specific policies.
+     * Global attribute policies are applied after element specific policies,
+     * except as {@link AttributePolicy.Util#join} says.
      * Be careful of using this with attributes like <code>type</code> which
      * have different meanings on different attributes.
      * Also be careful of allowing globally attributes like <code>href</code>
@@ -1520,7 +1562,22 @@ public class HtmlPolicyBuilder {
 
 
   private static final class AttributeNameGuard extends PolicyGuard
-      implements AttributePolicy {
+      implements AttributePolicy.JoinableAttributePolicy {
+    /** Keeps the names that every guard allows. */
+    private static final Joinable.JoinStrategy<
+        AttributePolicy.JoinableAttributePolicy> INTERSECT = toJoin -> {
+          Set<String> common = null;
+          for (AttributePolicy.JoinableAttributePolicy p : toJoin) {
+            Set<String> names = ((AttributeNameGuard) p).animatable;
+            if (common == null) {
+              common = new HashSet<>(names);
+            } else {
+              common.retainAll(names);
+            }
+          }
+          return new AttributeNameGuard(j8().setCopyOf(common));
+        };
+
     private final Set<String> animatable;
 
     AttributeNameGuard(Set<String> animatable) {
@@ -1530,6 +1587,11 @@ public class HtmlPolicyBuilder {
     public @Nullable String apply(
         String elementName, String attributeName, String value) {
       return animatable.contains(value) ? value : null;
+    }
+
+    public Joinable.JoinStrategy<AttributePolicy.JoinableAttributePolicy>
+    getJoinStrategy() {
+      return INTERSECT;
     }
   }
 

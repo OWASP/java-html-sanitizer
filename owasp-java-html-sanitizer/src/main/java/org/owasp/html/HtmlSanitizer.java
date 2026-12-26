@@ -105,7 +105,7 @@ public final class HtmlSanitizer {
    *     {@link HtmlPolicyBuilder} provides an easy way to create policies.
    *     A policy from {@link HtmlPolicyBuilder#build} or
    *     {@link PolicyFactory#apply} brings the preprocessor of its builder,
-   *     which runs too.
+   *     which this method runs.
    */
   public static void sanitize(
       @Nullable String html, final Policy policy) {
@@ -133,9 +133,10 @@ public final class HtmlSanitizer {
    *     parse events.
    *     Since the policy encapsulates its output buffer, this is not in the
    *     policy's TCB.
-   *     It receives the events first.  A preprocessor that the policy brings
-   *     from its builder runs after it, unless the two are the same object,
-   *     which then runs once.
+   *     It receives the events first.  The preprocessors that the policy
+   *     brings from its builder run after it.  One of those that is also given
+   *     here, alone or in a {@link HtmlStreamEventProcessor.Processors#compose
+   *     composition}, runs only once, in the place that the builder gives it.
    */
   public static void sanitize(
       @Nullable String html, final Policy policy,
@@ -1455,12 +1456,8 @@ public final class HtmlSanitizer {
       Policy policy, HtmlStreamEventProcessor explicitPreprocessor) {
     HtmlStreamEventProcessor preprocessor = explicitPreprocessor;
     if (policy instanceof PreprocessedPolicy) {
-      HtmlStreamEventProcessor own =
-          ((PreprocessedPolicy) policy).preprocessor();
-      if (own != explicitPreprocessor) {
-        preprocessor = HtmlStreamEventProcessor.Processors.compose(
-            explicitPreprocessor, own);
-      }
+      preprocessor = HtmlStreamEventProcessor.Processors.composeWithoutRepeats(
+          explicitPreprocessor, ((PreprocessedPolicy) policy).preprocessor());
     }
     TagBalancingHtmlStreamEventReceiver balancer
         = new TagBalancingHtmlStreamEventReceiver(policy);

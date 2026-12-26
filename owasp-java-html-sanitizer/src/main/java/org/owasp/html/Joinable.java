@@ -48,7 +48,6 @@ interface Joinable<T> {
     // strategy must never receive a guard among the policies it joins.
     private Map<JoinStrategy<SJ>, Set<SJ>> custom;
     private Map<JoinStrategy<SJ>, Set<SJ>> guards;
-    private Set<T> plainGuards;
     private Set<T> uniq = new LinkedHashSet<>();
 
     JoinHelper(
@@ -88,27 +87,24 @@ interface Joinable<T> {
         groups.computeIfAbsent(sj.getJoinStrategy(), k -> new LinkedHashSet<>())
             .add(sj);
       } else if (PolicyGuard.mustRunLast(x)) {
-        // A guard with no join strategy.  Hold it back so that it runs after
-        // the custom policies.
-        if (plainGuards == null) { plainGuards = new LinkedHashSet<>(); }
-        plainGuards.add(x);
+        // It would run among the custom policies.
+        throw new IllegalStateException(x.getClass() + " is not joinable");
       } else {
         uniq.add(Objects.requireNonNull(x));
       }
     }
 
-    private void appendJoined(Map<JoinStrategy<SJ>, Set<SJ>> groups) {
-      if (groups == null) { return; }
-      groups.forEach((strategy, policies) -> {
-        SJ joined = policies.size() == 1
-            ? policies.iterator().next()
-            : strategy.join(policies);
-        T result = Objects.requireNonNull(baseType.cast(joined));
-        // An earlier strategy may have returned this same policy.  Keep the
-        // later place, so that a policy given last still runs last.
-        uniq.remove(result);
-        uniq.add(result);
-      });
+    private Set<T> joinGroups(Map<JoinStrategy<SJ>, Set<SJ>> groups) {
+      Set<T> results = new LinkedHashSet<>();
+      if (groups != null) {
+        groups.forEach((strategy, policies) -> {
+          SJ joined = policies.size() == 1
+              ? policies.iterator().next()
+              : strategy.join(policies);
+          results.add(Objects.requireNonNull(baseType.cast(joined)));
+        });
+      }
+      return results;
     }
 
     T join() {
@@ -116,9 +112,10 @@ interface Joinable<T> {
         return zeroValue;
       }
 
-      appendJoined(custom);
-      if (plainGuards != null) { uniq.addAll(plainGuards); }
-      appendJoined(guards);
+      uniq.addAll(joinGroups(custom));
+      Set<T> last = joinGroups(guards);
+      uniq.removeAll(last);  // A custom policy may equal a guard.
+      uniq.addAll(last);
       uniq.remove(identityValue);
 
       switch (uniq.size()) {

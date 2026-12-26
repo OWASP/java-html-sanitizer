@@ -62,8 +62,8 @@ import org.owasp.html.Joinable.JoinHelper;
   public static final class Util {
 
     /**
-     * An attribute policy that applies all the given policies, failing early
-     * if any of them fails.
+     * An attribute policy that combines the given policies, failing early if
+     * any of them fails.
      * <p>
      * Ordinary policies run first, in the order given.  Joinable ones follow,
      * grouped by join strategy in order of first occurrence.  The guards that

@@ -2,6 +2,13 @@
 
 package org.owasp.html;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+
 /**
  * Receives the output sink to allow user-code to post-process events.
  *
@@ -67,15 +74,55 @@ public interface HtmlStreamEventProcessor {
         final HtmlStreamEventProcessor g, final HtmlStreamEventProcessor f) {
       if (f == IDENTITY) { return g; }
       if (g == IDENTITY) { return f; }
-      return new HtmlStreamEventProcessor() {
-        public HtmlStreamEventReceiver wrap(HtmlStreamEventReceiver sink) {
-          return g.wrap(f.wrap(sink));
-        }
-        @Override
-        public String toString() {
-          return "(" + g + " \u2218 " + f + ")";
-        }
-      };
+      return new Composition(g, f);
+    }
+
+    /**
+     * Like {@code compose(g, f)}, but leaves out of g each processor that is
+     * also a part of f, so that it runs only once.
+     */
+    static HtmlStreamEventProcessor composeWithoutRepeats(
+        HtmlStreamEventProcessor g, HtmlStreamEventProcessor f) {
+      Set<HtmlStreamEventProcessor> partsOfF =
+          Collections.newSetFromMap(new IdentityHashMap<>());
+      partsOf(f, partsOfF);
+      List<HtmlStreamEventProcessor> partsOfG = new ArrayList<>();
+      partsOf(g, partsOfG);
+      HtmlStreamEventProcessor kept = IDENTITY;
+      for (HtmlStreamEventProcessor part : partsOfG) {
+        if (!partsOfF.contains(part)) { kept = compose(kept, part); }
+      }
+      return compose(kept, f);
+    }
+
+    private static void partsOf(
+        HtmlStreamEventProcessor p,
+        Collection<? super HtmlStreamEventProcessor> parts) {
+      if (p instanceof Composition) {
+        partsOf(((Composition) p).g, parts);
+        partsOf(((Composition) p).f, parts);
+      } else {
+        parts.add(p);
+      }
+    }
+
+    private static final class Composition implements HtmlStreamEventProcessor {
+      final HtmlStreamEventProcessor g;
+      final HtmlStreamEventProcessor f;
+
+      Composition(HtmlStreamEventProcessor g, HtmlStreamEventProcessor f) {
+        this.g = g;
+        this.f = f;
+      }
+
+      public HtmlStreamEventReceiver wrap(HtmlStreamEventReceiver sink) {
+        return g.wrap(f.wrap(sink));
+      }
+
+      @Override
+      public String toString() {
+        return "(" + g + " \u2218 " + f + ")";
+      }
     }
   }
 }
