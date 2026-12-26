@@ -1039,7 +1039,7 @@ public class HtmlPolicyBuilder {
         Collections.unmodifiableSet(textContainerSetBuilder),
         Collections.unmodifiableSet(disallowedTextContainerSetBuilder),
         j8().mapCopyOf(compiled.globalAttrPolicies),
-        compiled.animatableAttributeNames, preprocessor, postprocessor);
+        preprocessor, postprocessor);
   }
 
   // Speed up subsequent builds by caching the compiled policies.
@@ -1048,13 +1048,10 @@ public class HtmlPolicyBuilder {
   private static final class CompiledState {
     final Map<String, AttributePolicy> globalAttrPolicies;
     final Map<String, ElementAndAttributePolicies> compiledPolicies;
-    final @Nullable Set<String> animatableAttributeNames;
 
     CompiledState(
         Map<String, AttributePolicy> globalAttrPolicies,
-        Map<String, ElementAndAttributePolicies> compiledPolicies,
-        @Nullable Set<String> animatableAttributeNames) {
-      this.animatableAttributeNames = animatableAttributeNames;
+        Map<String, ElementAndAttributePolicies> compiledPolicies) {
       this.globalAttrPolicies = globalAttrPolicies;
       this.compiledPolicies = compiledPolicies;
     }
@@ -1100,7 +1097,6 @@ public class HtmlPolicyBuilder {
       }
     }
 
-    Set<String> animationTargets;
     // Add guards on top of any custom policies.
     {
       final AttributePolicy urlAttributePolicy =
@@ -1108,35 +1104,9 @@ public class HtmlPolicyBuilder {
           ? UrlProtocolGuard.RELATIVE_ONLY
           : UrlProtocolGuard.forProtocols(allowedProtocols);
 
-      // The attributes an SVG animation may target.  An animation can write
-      // any value into its target on any element, so only an attribute that
-      // the policy would keep with any value on any element qualifies: one
-      // allowed globally with no value constraint, not narrowed or
-      // disallowed on any element, and needing no guard.  rel and target are
-      // left out because RelsOnLinksPolicy decides a link's rels from them as
-      // the sanitizer sees them.
-      Set<String> animatableAttributeNames = new HashSet<>();
-      for (Map.Entry<String, AttributePolicy> e
-           : globalAttrPolicies.entrySet()) {
-        String attributeName = e.getKey();
-        if (AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())
-            && guardMakerFor(attributeName) == null
-            && !"rel".equals(attributeName)
-            && !"target".equals(attributeName)) {
-          animatableAttributeNames.add(attributeName);
-        }
-      }
-      for (Map<String, AttributePolicy> policies : attrPolicies.values()) {
-        for (Map.Entry<String, AttributePolicy> e : policies.entrySet()) {
-          if (!AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())) {
-            animatableAttributeNames.remove(e.getKey());
-          }
-        }
-      }
-      animationTargets = j8().setCopyOf(animatableAttributeNames);
       AttributeGuardIntermediates intermediates = new AttributeGuardIntermediates(
           urlAttributePolicy, this.styleUrlPolicy, this.stylingPolicySchema,
-          animationTargets);
+          animatableAttributeNames(globalAttrPolicies, attrPolicies.values()));
       for (Map.Entry<String, AttributePolicy> e
            : globalAttrPolicies.entrySet()) {
         AttributeGuardMaker guardMaker = guardMakerFor(e.getKey());
@@ -1180,7 +1150,6 @@ public class HtmlPolicyBuilder {
 
     Map<String, ElementAndAttributePolicies> policiesBuilder
         = new HashMap<>();
-    boolean guardsAttributeName = allowsAttributeName(globalAttrPolicies);
     for (Map.Entry<String, ElementPolicy> e : elPolicies.entrySet()) {
       String elementName = e.getKey();
       ElementPolicy elPolicy = e.getValue();
@@ -1217,8 +1186,6 @@ public class HtmlPolicyBuilder {
         }
       }
 
-      guardsAttributeName = guardsAttributeName
-          || allowsAttributeName(attrsBuilder);
       policiesBuilder.put(
           elementName,
           new ElementAndAttributePolicies(
@@ -1229,24 +1196,93 @@ public class HtmlPolicyBuilder {
       );
     }
     compiledState = new CompiledState(
-        globalAttrPolicies, Collections.unmodifiableMap(policiesBuilder),
-        guardsAttributeName ? animationTargets : null);
+        globalAttrPolicies, Collections.unmodifiableMap(policiesBuilder));
     return compiledState;
   }
 
-  // Both spellings can survive HtmlLexer.canonicalAttributeName.
-  static final Set<String> ATTRIBUTE_NAME_KEYS =
-      j8().setOf("attributeName", "attributename");
-
-  private static boolean allowsAttributeName(
-      Map<String, AttributePolicy> attrs) {
-    for (String name : ATTRIBUTE_NAME_KEYS) {
-      AttributePolicy p = attrs.get(name);
-      if (p != null && p != AttributePolicy.REJECT_ALL_ATTRIBUTE_POLICY) {
-        return true;
+  /**
+   * The attributes an SVG animation may target.  An animation can write
+   * any value into its target on any element, so only an attribute that
+   * the policy would keep with any value on any element qualifies: one
+   * allowed globally with no value constraint, not narrowed or
+   * disallowed on any element, and needing no guard.  rel and target are
+   * left out because RelsOnLinksPolicy decides a link's rels from them as
+   * the sanitizer sees them.
+   */
+  private static Set<String> animatableAttributeNames(
+      Map<String, AttributePolicy> globalAttrPolicies,
+      Iterable<? extends Map<String, AttributePolicy>> elementAttrPolicies) {
+    Set<String> names = new HashSet<>();
+    for (Map.Entry<String, AttributePolicy> e : globalAttrPolicies.entrySet()) {
+      String attributeName = e.getKey();
+      if (AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())
+          && guardMakerFor(attributeName) == null
+          && !"rel".equals(attributeName)
+          && !"target".equals(attributeName)) {
+        names.add(attributeName);
       }
     }
+    for (Map<String, AttributePolicy> policies : elementAttrPolicies) {
+      for (Map.Entry<String, AttributePolicy> e : policies.entrySet()) {
+        if (!AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())) {
+          names.remove(e.getKey());
+        }
+      }
+    }
+    return j8().setCopyOf(names);
+  }
+
+  /**
+   * Guards attributeName in policies that {@link PolicyFactory#and} combined,
+   * since each builder's own guard knows only the constraints in that builder.
+   *
+   * @param globalAttrPolicies the combined global policies.  Modified in place.
+   * @param policies the combined element policies, which take the global ones
+   *     into account.  Modified in place.
+   */
+  static void guardAnimationTargets(
+      Map<String, AttributePolicy> globalAttrPolicies,
+      Map<String, ElementAndAttributePolicies> policies) {
+    boolean allowed = allowsAttributeName(globalAttrPolicies);
+    List<Map<String, AttributePolicy>> elementAttrPolicies = new ArrayList<>();
+    for (ElementAndAttributePolicies p : policies.values()) {
+      elementAttrPolicies.add(p.attrPolicies);
+      allowed = allowed || allowsAttributeName(p.attrPolicies);
+    }
+    if (!allowed) { return; }
+    AttributePolicy guard = new AttributeNameGuard(
+        animatableAttributeNames(globalAttrPolicies, elementAttrPolicies));
+    addAttributeNameGuard(globalAttrPolicies, guard);
+    for (Map.Entry<String, ElementAndAttributePolicies> e
+         : policies.entrySet()) {
+      ElementAndAttributePolicies p = e.getValue();
+      if (allowsAttributeName(p.attrPolicies)) {
+        Map<String, AttributePolicy> guarded = new HashMap<>(p.attrPolicies);
+        addAttributeNameGuard(guarded, guard);
+        e.setValue(new ElementAndAttributePolicies(
+            p.elementName, p.elPolicy, guarded, p.htmlTagSkipType));
+      }
+    }
+  }
+
+  /** The names under which a policy can allow attributeName; see HtmlLexer. */
+  private static final String[] ATTRIBUTE_NAME_SPELLINGS = {
+      "attributeName", "attributename" };
+
+  private static boolean allowsAttributeName(
+      Map<String, AttributePolicy> attrPolicies) {
+    for (String name : ATTRIBUTE_NAME_SPELLINGS) {
+      if (attrPolicies.containsKey(name)) { return true; }
+    }
     return false;
+  }
+
+  private static void addAttributeNameGuard(
+      Map<String, AttributePolicy> attrPolicies, AttributePolicy guard) {
+    for (String name : ATTRIBUTE_NAME_SPELLINGS) {
+      attrPolicies.computeIfPresent(
+          name, (k, policy) -> AttributePolicy.Util.join(policy, guard));
+    }
   }
 
   private HtmlTagSkipType getHtmlTagSkipType(String elementName) {

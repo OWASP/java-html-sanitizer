@@ -2,8 +2,8 @@
 
 Most recent at top.
   * Next release
-    * When you combine policies with `and()`, SVG animations can no longer
-      change an attribute whose values another policy limits, even if that
+    * When you combine policies with `and()`, an SVG animation can no longer
+      change an attribute whose values either policy limits, even if that
       limit applies to just one element.
     * Built-in URL, CSS and SVG presentation checks now run after custom
       policies even when those policies implement `JoinableAttributePolicy`.

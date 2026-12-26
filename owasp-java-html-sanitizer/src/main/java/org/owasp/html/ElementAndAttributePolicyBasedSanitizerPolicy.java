@@ -66,7 +66,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    * Disjoint from {@link #allowedTextContainers}.
    */
   final Set<String> disallowedTextContainers;
-  private final @Nullable Set<String> animatableAttributeNames;
   private final HtmlStreamEventReceiver out;
   /**
    * True to skip textual content.  Used to ignore the content of embedded CDATA
@@ -286,13 +285,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       HtmlStreamEventReceiver out,
       Map<String, ElementAndAttributePolicies> elAndAttrPolicies,
       Set<String> allowedTextContainers,
-      Set<String> disallowedTextContainers,
-      @Nullable Set<String> animatableAttributeNames) {
+      Set<String> disallowedTextContainers) {
     this.out = out;
     this.elAndAttrPolicies = j8().mapCopyOf(elAndAttrPolicies);
     this.allowedTextContainers = j8().setCopyOf(allowedTextContainers);
     this.disallowedTextContainers = j8().setCopyOf(disallowedTextContainers);
-    this.animatableAttributeNames = animatableAttributeNames;
     HtmlStreamEventReceiver sink = out;
     while (sink instanceof HtmlStreamEventReceiverWrapper) {
       sink = ((HtmlStreamEventReceiverWrapper) sink).underlying;
@@ -1945,13 +1942,6 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           // A policy of the author's can recurse for each character of the
           // value, as java.util.regex does for each repetition of a group.
           // What a policy did not allow is not allowed.
-          adjustedValue = null;
-        }
-        // A separately compiled factory can constrain the target without
-        // supplying any policy on attributeName itself.
-        if (adjustedValue != null && animatableAttributeNames != null
-            && HtmlPolicyBuilder.ATTRIBUTE_NAME_KEYS.contains(name)
-            && !animatableAttributeNames.contains(adjustedValue)) {
           adjustedValue = null;
         }
         if (adjustedValue == null) {

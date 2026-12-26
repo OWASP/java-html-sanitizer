@@ -91,7 +91,7 @@ final class PolicyFactoryTest {
   }
 
   @Test
-  void testAndPreservesAnEmptyGuardAfterAnElementRejectionIsOmitted() {
+  void testAndLetsAnimationsDoWhatTheCombinedPolicyAllows() {
     PolicyFactory set = new HtmlPolicyBuilder().allowElements("svg", "set")
         .allowAttributes("class").globally()
         .allowAttributes("attributeName").onElements("set").toFactory();
@@ -99,11 +99,14 @@ final class PolicyFactoryTest {
         .allowAttributes("class").globally()
         .disallowAttributes("class").onElements("rect")
         .allowAttributes("attributeName").onElements("animate").toFactory();
-    // The other grant restores class on rect, but animate's own guard
-    // excluded class before compilation dropped the rejection.
+    // The other grant restores class on rect, since compilation dropped the
+    // rejection, so an animation of class adds nothing.  The guard on animate
+    // still knows about the rejection.
     String input = "<svg><rect class='bad'></rect>"
-        + "<set attributeName='class'></set></svg>";
-    String expected = "<svg><rect class=\"bad\"></rect><set></set></svg>";
+        + "<set attributeName='class'></set>"
+        + "<animate attributeName='class'></animate></svg>";
+    String expected = "<svg><rect class=\"bad\"></rect>"
+        + "<set attributeName=\"class\"></set><animate></animate></svg>";
     assertEquals(expected, set.and(animate).sanitize(input));
     assertEquals(expected, animate.and(set).sanitize(input));
   }
@@ -138,20 +141,35 @@ final class PolicyFactoryTest {
   }
 
   @Test
-  void testAndIntersectsAnimationGuardsAcrossElementsAndSpellings() {
+  void testAndKeepsAnimationTargetsThatNobodyConstrains() {
     PolicyFactory set = new HtmlPolicyBuilder().allowElements("svg", "set")
         .allowAttributes("class", "width").globally()
         .allowAttributes("attributeName").onElements("set").toFactory();
     PolicyFactory animate = new HtmlPolicyBuilder().allowElements("animate")
         .allowAttributes("class", "height").globally()
         .allowAttributes("attributename").onElements("animate").toFactory();
-    String input = "<svg><set attributeName='width'></set>"
-        + "<animate attributename='height'></animate>"
-        + "<set attributeName='class'></set></svg>";
+    String kept = "<svg><set attributeName=\"width\"></set>"
+        + "<animate attributename=\"height\"></animate>"
+        + "<set attributeName=\"class\"></set></svg>";
+    assertEquals(kept, set.and(animate).sanitize(kept));
+    assertEquals(kept, animate.and(set).sanitize(kept));
+    // Each element's own guard still knows only its own factory's names.
+    String crossed = "<svg><set attributeName='height'></set>"
+        + "<animate attributename='width'></animate></svg>";
+    assertEquals("<svg><set></set><animate></animate></svg>",
+        set.and(animate).sanitize(crossed));
+
+    // A third factory narrows both, whichever spelling allows the animation.
+    PolicyFactory narrow = new HtmlPolicyBuilder().allowElements("rect")
+        .allowAttributes("width", "height").matching(false, "1")
+        .onElements("rect").toFactory();
     String expected = "<svg><set></set><animate></animate>"
         + "<set attributeName=\"class\"></set></svg>";
-    assertEquals(expected, set.and(animate).sanitize(input));
-    assertEquals(expected, animate.and(set).sanitize(input));
+    for (PolicyFactory f : Arrays.asList(
+        set.and(animate).and(narrow), set.and(animate.and(narrow)),
+        narrow.and(set).and(animate), animate.and(narrow).and(set))) {
+      assertEquals(expected, f.sanitize(kept));
+    }
   }
 
   /**
