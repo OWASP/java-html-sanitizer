@@ -4,29 +4,39 @@ Most recent at top.
   * Next release
     * A preprocessor from `withPreprocessor(...)` now also runs when you pass
       a policy from `HtmlPolicyBuilder.build(...)` or `PolicyFactory.apply(...)`
-      to `HtmlSanitizer.sanitize`.  Before, only `PolicyFactory.sanitize` ran
-      it, and the other two skipped it without notice.  If you already pass
-      the same preprocessor object to `HtmlSanitizer.sanitize`, it still runs
-      once.  If you pass a different object that does the same job, both run,
-      so remove one.
-    * The built-in URL, CSS and SVG checks now run after every custom policy.
-      Before, a policy that implements `JoinableAttributePolicy`, or one from
-      `CssSchema.toAttributePolicy` attached to a URL attribute, could run
-      after the check, and what it returned was not checked.
-      Such a policy can now receive a value that the check would reject, such
-      as `javascript:alert(1)`, as other `matching(...)` policies do.  If it
-      builds a new URL from the old one, as a redirector does, it has to check
-      the protocol itself first.  The Javadoc of `matching` shows how.
+      to `HtmlSanitizer.sanitize`, which used to skip it without notice.  If
+      you pass a preprocessor as the third argument to make up for that,
+      remove the argument.  Keeping it is harmless if it is the same object
+      that you gave to `withPreprocessor`, which still runs once; another
+      object that does the same job runs as well, before the policy's own.
+      If you wrap the policy in a `Policy` of your own, keep the argument.
+    * The built-in URL, CSS and SVG checks now run after every custom
+      attribute policy.  Before, a policy that implements
+      `JoinableAttributePolicy`, or one from `CssSchema.toAttributePolicy` on
+      an attribute other than `style`, could run after the check, and what it
+      returned was not checked.  Such a policy can now receive a value that
+      the check would reject, such as `javascript:alert(1)`, as other
+      `matching(...)` policies do.  If it builds a new URL from the old one,
+      as a redirector does, it has to check the protocol itself first.  The
+      Javadoc of `matching` shows how.
+    * On `style`, a policy from `CssSchema.toAttributePolicy` now always runs
+      before the builder's own CSS check.  The `allowUrlsInStyles` policy
+      sees the URL that the function you gave to `toAttributePolicy` returns,
+      where it could see the original URL before.
     * The check on an SVG animation's `attributeName` also runs after custom
       policies now, so it checks the name that they return.  A custom policy
       now sees names that the check would reject, and may replace one with a
       name that the check allows.
-    * When you combine policies with `and()`, an SVG animation can no longer
-      change an attribute whose values either policy limits, even if that
-      limit applies to just one element.
-    * Links now get their `rel` values when a custom element policy renames
-      another element to `a`, adds `href`, `target` or `rel` in upper case, or
-      is a `JoinableElementPolicy` from another factory joined with `and()`.
+    * After `and()`, an SVG animation can no longer change an attribute that
+      either policy limits with `matching(...)`, even on just one element, or
+      disallows globally.  `and()` does not keep a
+      `disallowAttributes(...).onElements(...)` if the other policy allows
+      the attribute globally, so that alone does not stop an animation.
+    * Links now also get their `rel` values when a custom element policy
+      renames another element to `a`, or adds `href`, `target` or `rel` in
+      upper case.  After `and()`, a renamed element gets the values that the
+      combined policy requires on `a`, and a `JoinableElementPolicy` from
+      one factory can no longer run after the `rel` values are added.
     * `!important` with no allowed value in front of it, as in
       `position:!important`, no longer keeps the name of a CSS property that
       the policy does not allow.

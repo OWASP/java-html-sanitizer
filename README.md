@@ -307,10 +307,12 @@ The sanitizer applies the policy to whatever a preprocessor emits. The
 preprocessor itself sees HTML that no policy has checked, so treat what it
 receives as untrusted and use only the final sanitized output.
 
-Run the policy with `PolicyFactory.sanitize`, as in the examples above. Up to
-`20261226.1`, `HtmlSanitizer.sanitize` skips the preprocessor of a policy from
-`HtmlPolicyBuilder.build` or `PolicyFactory.apply` unless you pass the
-preprocessor as its third argument. Later versions run it either way.
+Run the policy with `PolicyFactory.sanitize`, as in the examples above. In
+`20261226.1` and earlier, `HtmlSanitizer.sanitize` skips the preprocessor of a
+policy from `HtmlPolicyBuilder.build` or `PolicyFactory.apply` unless you also
+pass it as the third argument. Later versions run it without that argument. If
+you do pass it, pass the same object that you gave to `withPreprocessor`, so
+that later versions run it only once.
 
 ## Telemetry
 
