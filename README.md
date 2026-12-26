@@ -94,12 +94,13 @@ receives fixes.
    only the exported `org.owasp.html` package.
 2. **Breaking:** if your code imports `org.owasp.html.examples`, such as
    `EbayPolicyExample`, it no longer compiles, and code already compiled
-   against them fails at run time. Since `20260921.1` those classes are not
+   against them can fail at run time. Since `20260921.1` those classes are not
    in the JAR. Copy the current version from
    [examples](examples/README.md) into your own source and adapt it.
 3. **Combined policies can allow more URLs.** Since `20260921.1`, when you
-   combine factories with `PolicyFactory.and`, one that never allowed a URL
-   protocol no longer blocks the absolute URLs that the other allows.
+   combine factories with `PolicyFactory.and`, one that neither allows a URL
+   protocol nor calls `allowOnlyRelativeUrls()` no longer blocks the absolute
+   URLs that the other allows.
    `Sanitizers.LINKS.and(yours)` can now keep links that `20240325.1`
    dropped. If a factory must keep URLs relative, call
    `allowOnlyRelativeUrls()` on its builder.
@@ -107,7 +108,9 @@ receives fixes.
    `matching(...)` policies on URL attributes such as `href` run before the
    URL protocol check, not after it. The URL can have spaces around it or be
    a `javascript:` URL. A check such as `url.startsWith("https://blocked.example/")`
-   no longer matches a URL with a space in front, so trim the URL first.
+   can now miss a URL with a space in front, so trim the URL first. Prefix
+   checks also miss `HTTPS://`. It is safer to parse the URL and allow only
+   the schemes and hosts you expect.
    If a policy rewrites URLs, put a `FilterUrlByProtocolAttributePolicy`
    ahead of it, as the Javadoc of `matching` shows.
 5. Run your policies against representative HTML and compare the rendered
@@ -120,8 +123,9 @@ receives fixes.
    * Text that looks like a tag is removed from HTML `style` and `script`
      elements that a policy keeps. In SVG and MathML it is still escaped.
    * Text in dropped elements such as `noscript` and `object` stays hidden
-     even when it is in a nested element, and `disallowTextIn` also applies
-     to elements that a policy drops or renames.
+     even when it is in a nested element that is also dropped, and
+     `disallowTextIn` also applies to elements that a policy drops or renames.
+     A nested element that the policy keeps still shows its own text.
    * An `HtmlChangeListener` can receive different reports. For example,
      an element that a policy renames is no longer reported as discarded.
 
