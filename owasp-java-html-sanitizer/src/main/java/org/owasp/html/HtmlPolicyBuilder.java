@@ -600,10 +600,10 @@ public class HtmlPolicyBuilder {
    * The guard runs after any policies attached to the attribute with
    * {@link AttributeBuilder#matching(AttributePolicy) matching}, and after
    * the policy given to {@link #allowUrlsInStyles}, so it vets the value
-   * they produce.  They in turn run on a trimmed value, but before the guard
-   * has vetted its protocol or percent-encoded anything, so a policy that
-   * rewrites URLs must vet the protocol itself; see {@code matching} for the
-   * details and an example.
+   * they produce.  The first of them sees a trimmed value, and all of them
+   * run before the guard has vetted the protocol or percent-encoded anything,
+   * so a policy that rewrites URLs must vet the protocol itself; see
+   * {@code matching} for the details and an example.
    * <p>
    * Do not allow any <code>*script</code> such as <code>javascript</code>
    * protocols if you might use this policy with untrusted code.
@@ -1267,11 +1267,12 @@ public class HtmlPolicyBuilder {
      * around it, but before the guard percent-encodes parentheses and control
      * characters, so a pattern should match them as written; one that expects
      * the encoded form rejects the raw one, which fails closed.  A later
-     * policy sees what the one before it returned, which is not trimmed.
+     * policy sees what the one before it returned, which is not trimmed
+     * again.
      * <p>
      * In an attribute that holds a list of URLs, such as {@code srcset} or
-     * {@code ping}, the policies see the whole list, trimmed at its two ends,
-     * and the guard then drops the URLs it rejects.  A check on how the value
+     * {@code ping}, the first policy sees the whole list, trimmed at its two
+     * ends, and the guard later drops the URLs it rejects.  A check on how the value
      * starts therefore does not cover the list; split it and check each URL.
      * <p>
      * The policies also run before the guard has rejected anything, so a

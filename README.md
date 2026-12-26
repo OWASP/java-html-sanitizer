@@ -113,7 +113,8 @@ receives fixes.
    these in front. In those releases, check `url.trim()` instead. Releases
    after `20261226.1` trim the URL for you. Prefix checks also miss
    `HTTPS://`. It is safer to parse the URL and allow only the schemes and
-   hosts you expect.
+   hosts you expect. For a list of URLs, such as `srcset` or `ping`, the
+   policy gets the whole list, so split it and check each URL.
    If a policy rewrites URLs, put a `FilterUrlByProtocolAttributePolicy`
    ahead of it, as the Javadoc of `matching` shows.
 5. Run your policies against representative HTML and compare the rendered

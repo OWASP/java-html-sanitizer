@@ -9,17 +9,18 @@ Most recent at top.
       examples and Javadoc link current.
     * The first `matching(...)` policy on a URL attribute such as `href`,
       `src` or `srcset` sees the value without the HTML whitespace around it.
-      From 20260921.1 to 20261226.1 it saw the whitespace, which the URL
-      protocol guard trimmed afterwards, so a policy that rejects URLs by how
-      they start let `<a href=" https://blocked.example/">` through.  This
-      restores what an ordinary policy on `href` saw in 20240325.1, and
-      extends it to every attribute that the guard trims and to a policy on
-      an element whose attribute is also allowed globally.  The guard still
-      runs after these policies, which still see parentheses as written and
-      protocols that the builder does not allow.  A policy that rejected a
-      URL only for the whitespace around it now accepts it, one that requires
-      that whitespace no longer matches, and one that rewrites the value gets
-      it trimmed.
+      From 20260921.1 to 20261226.1 it saw the spaces, tabs and line breaks
+      there, which the URL protocol guard trimmed afterwards, so a policy that
+      rejects URLs by how they start let
+      `<a href=" https://blocked.example/">` through.  In 20240325.1 an
+      ordinary policy on `href` did not see them either.  Now that holds for
+      every attribute that the guard trims, and for a policy on an element
+      whose attribute is also allowed globally.  The guard still runs after
+      these policies, which still see parentheses as written and protocols
+      that the builder does not allow.  A first policy that rejected a URL
+      only for the whitespace around it now accepts it, one that requires that
+      whitespace no longer matches, and one that rewrites the value gets it
+      trimmed.
       Issue #555.
   * Release 20261226.1
     * `allowAttributes("style").onElements(...)` with neither

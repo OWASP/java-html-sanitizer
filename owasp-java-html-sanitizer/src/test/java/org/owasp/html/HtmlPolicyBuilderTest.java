@@ -789,6 +789,13 @@ class HtmlPolicyBuilderTest {
         .allowAttributes("href").matching(Pattern.compile("(?s).*example.*"))
         .globally()
         .toFactory());
+    factories.put(
+        "standard protocols",
+        new HtmlPolicyBuilder()
+        .allowElements("a")
+        .allowStandardUrlProtocols()
+        .allowAttributes("href").matching(NOT_BLOCKED).onElements("a")
+        .toFactory());
     // Allows no elements, so and() applies its rule to the other's elements.
     PolicyFactory globalOnly = new HtmlPolicyBuilder()
         .allowAttributes("href").matching(NOT_BLOCKED).globally()
@@ -1041,7 +1048,8 @@ class HtmlPolicyBuilderTest {
         })
         .allowUrlProtocols("https")
         .toFactory();
-    for (String space : new String[] { " ", "\\20 ", "\\9 ", "\\a ", "\\d " }) {
+    for (String space : new String[] {
+        " ", "\\20 ", "\\9 ", "\\a ", "\\c ", "\\d " }) {
       String url = space + "https://blocked.example/";
       for (String css : new String[] {
           "url('" + url + "')", "url(" + url + ")", "'" + url + "'" }) {
