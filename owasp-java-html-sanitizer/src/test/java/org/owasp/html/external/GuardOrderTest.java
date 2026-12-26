@@ -21,6 +21,7 @@ import org.owasp.html.PolicyFactory;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.owasp.html.AttributePolicy.IDENTITY_ATTRIBUTE_POLICY;
 
@@ -388,6 +389,16 @@ class GuardOrderTest {
     for (PolicyFactory f : Arrays.asList(b, a.and(b), b.and(a))) {
       assertEquals("<a></a>", f.sanitize(input));
     }
+  }
+
+  @Test
+  void aStrategyThatReturnsALaterPolicyDoesNotMoveItForward() {
+    AttributePolicy css = CssSchema.DEFAULT.toAttributePolicy();
+    Strategy toCss = policies -> (JoinableAttributePolicy) css;
+    AttributePolicy joined = AttributePolicy.Util.join(
+        new Rewrite(v -> v, toCss), new Rewrite(v -> v, toCss),
+        new Rewrite("position:fixed"), css);
+    assertNull(joined.apply("a", "style", "color:red"));
   }
 
   @Test
