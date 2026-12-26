@@ -47,6 +47,7 @@ interface Joinable<T> {
     // strategy must never receive a guard among the policies it joins.
     private Map<JoinStrategy<SJ>, Set<SJ>> custom;
     private Map<JoinStrategy<SJ>, Set<SJ>> guards;
+    private Set<T> plainGuards;
     private Set<T> uniq = new LinkedHashSet<>();
 
     JoinHelper(
@@ -85,6 +86,10 @@ interface Joinable<T> {
         }
         groups.computeIfAbsent(sj.getJoinStrategy(), k -> new LinkedHashSet<>())
             .add(sj);
+      } else if (x instanceof PolicyGuard) {
+        // Keep each factory's check when there is no special join strategy.
+        if (plainGuards == null) { plainGuards = new LinkedHashSet<>(); }
+        plainGuards.add(x);
       } else {
         uniq.add(Objects.requireNonNull(x));
       }
@@ -106,6 +111,7 @@ interface Joinable<T> {
       }
 
       appendJoined(custom);
+      if (plainGuards != null) { uniq.addAll(plainGuards); }
       appendJoined(guards);
       uniq.remove(identityValue);
 

@@ -6,6 +6,9 @@ Most recent at top.
       policies even when those policies implement `JoinableAttributePolicy`.
       When you combine factories with `and()`, links also get the required
       `rel` values if a `JoinableElementPolicy` adds a `target`.
+    * When a custom policy rewrites an SVG animation's `attributeName`,
+      the sanitizer now checks that the animation may change the attribute
+      named by the new value.
     * Docs: the README has Maven and Gradle examples, a Java compatibility
       table, the supported versions policy and a guide to upgrading from
       20240325.1.  The Maven guide recommends pinned versions, no longer

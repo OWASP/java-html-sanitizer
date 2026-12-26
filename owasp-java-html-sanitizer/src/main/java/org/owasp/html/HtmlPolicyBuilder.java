@@ -880,9 +880,7 @@ public class HtmlPolicyBuilder {
 
       @Override
       AttributePolicy makeGuard(AttributeGuardIntermediates intermediates) {
-        final Set<String> animatable = intermediates.animatableAttributeNames;
-        return (elementName, attributeName, value) ->
-            animatable.contains(value) ? value : null;
+        return new AttributeNameGuard(intermediates.animatableAttributeNames);
       }
 
       @Override
@@ -1444,6 +1442,20 @@ public class HtmlPolicyBuilder {
     }
   }
 
+
+  private static final class AttributeNameGuard extends PolicyGuard
+      implements AttributePolicy {
+    private final Set<String> animatable;
+
+    AttributeNameGuard(Set<String> animatable) {
+      this.animatable = animatable;
+    }
+
+    public @Nullable String apply(
+        String elementName, String attributeName, String value) {
+      return animatable.contains(value) ? value : null;
+    }
+  }
 
   private static final class RelsOnLinksPolicy extends PolicyGuard
       implements ElementPolicy.JoinableElementPolicy {
