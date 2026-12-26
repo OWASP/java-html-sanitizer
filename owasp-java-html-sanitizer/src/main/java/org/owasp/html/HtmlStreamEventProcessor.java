@@ -78,7 +78,8 @@ public interface HtmlStreamEventProcessor {
 
     /**
      * Like {@code compose(g, f)}, but leaves out of g each processor that is
-     * also a part of f, so that it runs only once.
+     * also a part of f, so that it runs only as often as f
+     * has it.
      */
     static HtmlStreamEventProcessor composeWithoutRepeats(
         HtmlStreamEventProcessor g, HtmlStreamEventProcessor f) {

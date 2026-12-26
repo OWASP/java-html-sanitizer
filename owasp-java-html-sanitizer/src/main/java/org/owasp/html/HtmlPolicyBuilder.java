@@ -690,8 +690,9 @@ public class HtmlPolicyBuilder {
    * schema does not limit the size of an {@code outline}, a
    * {@code box-shadow}, a {@code text-shadow} or a {@code text-indent}, so
    * untrusted content can paint over the page around it.  Put sanitized
-   * output that may have styles in a container that clips, for example one
-   * with {@code overflow:hidden} or {@code contain:paint}.
+   * output that may have styles in a block container that clips, for example
+   * a {@code div} with {@code overflow:hidden} or {@code contain:paint}.  An
+   * inline container such as a {@code span} does not clip.
    * <p>
    * A policy that needs layout control can opt in with
    * {@link CssSchema#union}, which is the supported way to widen the default
@@ -1380,8 +1381,9 @@ public class HtmlPolicyBuilder {
      * hand the guard an {@code https:} URL that carries the unvetted one to the
      * redirector.  Such a policy should vet the protocol itself first, for
      * example by putting a {@link FilterUrlByProtocolAttributePolicy} ahead
-     * of it.  A joinable policy cannot do that, since it runs after all the
-     * others:
+     * of it.  The policy that vets must not be a
+     * {@code JoinableAttributePolicy}, since those run after all ordinary
+     * policies, whatever order you add them in:
      *
      * <pre>{@code
      * AttributePolicy vetProtocol = new FilterUrlByProtocolAttributePolicy(
@@ -1577,8 +1579,8 @@ public class HtmlPolicyBuilder {
     }
 
     /**
-     * Narrows the guard that ends a joined policy.  Joining the policy again
-     * instead would hand an application's join strategy what it returned the
+     * Adds this guard to a policy, by narrowing the guard that ends it if it
+     * has one.  Joining the policy again instead would hand an application's join strategy what it returned the
      * first time.
      */
     AttributePolicy addTo(AttributePolicy policy) {

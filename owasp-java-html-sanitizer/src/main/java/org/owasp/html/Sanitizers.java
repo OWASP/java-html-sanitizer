@@ -67,7 +67,7 @@ public final class Sanitizers {
   /**
    * Allows certain safe CSS properties in {@code style="..."} attributes.
    * Styled content can still paint over the page around it unless it is in a
-   * container that clips; see {@link HtmlPolicyBuilder#allowStyling()}.
+   * block container that clips; see {@link HtmlPolicyBuilder#allowStyling()}.
    */
   public static final PolicyFactory STYLES = new HtmlPolicyBuilder()
       .allowStyling().toFactory();

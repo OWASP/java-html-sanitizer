@@ -4,14 +4,15 @@ Most recent at top.
   * Next release
     * A preprocessor from `withPreprocessor(...)` now also runs when you pass
       a policy from `HtmlPolicyBuilder.build(...)` or `PolicyFactory.apply(...)`
-      to `HtmlSanitizer.sanitize`, which used to skip it without notice.  If
+      to `HtmlSanitizer.sanitize`, which used to skip it without notice.
+      This includes a policy from `HtmlChangeReporter.getWrappedPolicy()`.  If
       you pass that preprocessor as the third argument to make up for it, stop
       doing so, but keep passing any other one.  The object that you gave to
       `withPreprocessor` does not run an extra time if you still pass it, but
       runs where the builder has it, after the others that you pass.  A new
       object that does the same job does run as well.  If you wrap the policy
-      in a `Policy` of your own, change nothing: the sanitizer cannot see the
-      preprocessor there.  An `HtmlChangeListener` on these paths no longer
+      in a `Policy` of your own, the sanitizer still cannot see the
+      preprocessor, so do pass it as the third argument.  An `HtmlChangeListener` on these paths no longer
       hears of what the preprocessor removes first.
     * The built-in URL, CSS and SVG checks now run after every custom
       attribute policy.  Before, a policy that implements
@@ -23,21 +24,23 @@ Most recent at top.
       as a redirector does, it has to check the protocol itself first.  The
       Javadoc of `matching` shows how.
     * On `style`, a policy from `CssSchema.toAttributePolicy` now always runs
-      before the builder's own CSS check.  The `allowUrlsInStyles` policy
-      sees the URL that the function you gave to `toAttributePolicy` returns,
-      where it could see the original URL before.  If it decides by the
-      original URL, for example by its host, make the same check in that
-      function.  The function also receives URLs in properties that the
+      before the builder's own CSS check.  The URL that its function returns
+      now has to pass the `allowUrlsInStyles` policy, which could see the
+      original URL instead before.  Make that policy accept the URLs that your
+      function returns, such as those of a proxy, or they are dropped.  If it
+      decides by the original URL, for example by its host, make the same
+      check in your function.  The function also receives URLs in properties that the
       builder then drops.
     * The check on an SVG animation's `attributeName` also runs after custom
       policies now, so it checks the name that they return.  A custom policy
       now sees names that the check would reject, and may replace one with a
       name that the check allows.
     * After `and()`, an SVG animation can no longer change an attribute that
-      either policy limits with `matching(...)`, even on just one element that
-      it allows, or disallows globally.  `and()` does not keep a
+      either policy disallows globally, or limits with `matching(...)`, even
+      on just one element that it allows.  `and()` does not keep a
       `disallowAttributes(...).onElements(...)` if the other policy allows
-      the attribute globally, so that alone does not stop an animation.
+      the attribute globally, so that alone does not stop the other policy's
+      animations.
     * Links now also get their `rel` values when a custom element policy
       renames another element to `a`, or adds `href`, `target` or `rel` in
       upper case.  After `and()`, a renamed element gets the values that the
@@ -49,14 +52,14 @@ Most recent at top.
       ignore, is now `color:red`.
     * Docs: the Javadoc of `allowStyling()` said that styled content cannot
       cover anything else on the page.  It can, for example with a very large
-      `outline`.  The Javadoc now says so and recommends a container that
-      clips what is inside it.
+      `outline`.  The Javadoc now says so and recommends a block container
+      that clips what is inside it.
     * Docs: the README has Maven and Gradle examples, a Java compatibility
       table, the supported versions policy and a guide to upgrading from
       20240325.1.  The Maven guide recommends pinned versions, no longer
       version ranges.  The release workflow keeps the README's installation
       examples and Javadoc link current.
-    * The first `matching(...)` policy on a URL attribute such as `href`,
+    * The first `matching(...)` policy to run on a URL attribute such as `href`,
       `src` or `srcset` sees the value without the HTML whitespace around it.
       From 20260921.1 to 20261226.1 it saw the spaces, tabs and line breaks
       there, which the URL protocol guard trimmed afterwards, so a policy that
