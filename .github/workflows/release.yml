@@ -89,21 +89,21 @@ jobs:
           ./mvnw -ntp -B versions:set -DgenerateBackupPoms=false -DnewVersion="$VERSION"
           perl -i -pe 's/^  \* Next release$/  * Release $ENV{VERSION}/' change_log.md
           perl -i -pe 's/^\| \d{8}(?:\.\d+)? *\| :white_check_mark: *\|$/| $ENV{VERSION} | :white_check_mark: |/' SECURITY.md
-          perl -i -pe 's#<version>\d{8}(?:\.\d+)?</version>#<version>$ENV{VERSION}</version>#' docs/maven.md README.md
-          perl -i -pe 's#(owasp-java-html-sanitizer:)\d{8}(?:\.\d+)?"#$1$ENV{VERSION}"#; s#/\d{8}(?:\.\d+)?/(owasp-java-html-sanitizer-)\d{8}(?:\.\d+)?(-javadoc\.jar)#/$ENV{VERSION}/$1$ENV{VERSION}$2#' README.md
+          perl -i -pe 's#<version>\d{8}(?:\.\d+)?</version>#<version>$ENV{VERSION}</version>#' docs/maven.md
+          # README.md pins the current version in three places: the Maven and
+          # Gradle examples and the Javadoc JAR link. Match each whole address,
+          # exactly once. The upgrade guide's versions are history and stay.
+          perl -0777 -i -pe '
+            $v = qr/\d{8}(?:\.\d+)?/;
+            $maven = s{(<groupId>com\.googlecode\.owasp-java-html-sanitizer</groupId>\s*<artifactId>owasp-java-html-sanitizer</artifactId>\s*<version>)$v(</version>)}{$1$ENV{VERSION}$2}g;
+            $gradle = s{(implementation\("com\.googlecode\.owasp-java-html-sanitizer:owasp-java-html-sanitizer:)$v("\))}{$1$ENV{VERSION}$2}g;
+            $javadoc = s{(\(https://repo\.maven\.apache\.org/maven2/com/googlecode/owasp-java-html-sanitizer/owasp-java-html-sanitizer/)$v(/owasp-java-html-sanitizer-)$v(-javadoc\.jar\))}{$1$ENV{VERSION}$2$ENV{VERSION}$3}g;
+            die "::error::README.md must pin the version once each in the Maven example, the Gradle example and the Javadoc JAR link\n"
+              unless $maven == 1 && $gradle == 1 && $javadoc == 1;
+          ' README.md
           for f in change_log.md SECURITY.md docs/maven.md README.md; do
             if git diff --quiet -- "$f"; then
               echo "::error::$f was not updated to $VERSION; its version line no longer matches the expected pattern"
-              exit 1
-            fi
-          done
-          # README.md names the version in three places: the Maven and Gradle
-          # examples and the Javadoc link. Each must have been updated.
-          for s in "<version>$VERSION</version>" \
-              "owasp-java-html-sanitizer:$VERSION\"" \
-              "/$VERSION/owasp-java-html-sanitizer-$VERSION-javadoc.jar"; do
-            if ! grep -qF -- "$s" README.md; then
-              echo "::error::README.md does not contain '$s'; its version no longer matches the expected pattern"
               exit 1
             fi
           done

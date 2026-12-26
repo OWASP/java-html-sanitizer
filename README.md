@@ -36,7 +36,8 @@ compatibility shims. You only need the sanitizer dependency.
 ## Getting Started
 
 Use [Maven Central](https://central.sonatype.com/artifact/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer) and pin an exact version.
-The examples below pin a release. Check the badge above for the latest one.
+The examples below pin a release. The badge above shows the latest one on
+Maven Central, which can take a few hours to publish a new release.
 
 ### Maven
 
@@ -84,7 +85,8 @@ If the hosted Javadocs lag behind a release, download the
 ## Upgrading from 20240325.1
 
 Several published [vulnerabilities](docs/vulnerabilities.md) affect
-`20240325.1`, including the XSS in CVE-2025-66021. It no longer receives fixes.
+`20240325.1`, including the XSS in CVE-2025-66021. That release no longer
+receives fixes.
 
 1. Update the sanitizer version in your build. Remove any explicit
    `java8-shim` or `java10-shim` dependencies. Since `20260921.1` both
@@ -94,19 +96,38 @@ Several published [vulnerabilities](docs/vulnerabilities.md) affect
    `EbayPolicyExample`, it no longer compiles. Since `20260921.1` those
    classes are not in the JAR. Copy the current version from
    [examples](examples/README.md) into your own source and adapt it.
-3. Run your policies against representative HTML and compare the rendered
+3. **Combined policies can allow more URLs.** Since `20260921.1`, when you
+   combine factories with `PolicyFactory.and`, one that allows no URL
+   protocols no longer blocks the absolute URLs that the other allows.
+   `Sanitizers.LINKS.and(yours)` can now keep links that `20240325.1`
+   dropped. If a factory must keep URLs relative, call
+   `allowOnlyRelativeUrls()` on its builder.
+4. Check `matching(...)` policies on URL attributes such as `href`. Since
+   `20260921.1` they run before the URL protocol check and see the URL as
+   written, which can be a `javascript:` URL. A policy that rewrites URLs
+   must check the protocol itself.
+5. Run your policies against representative HTML and compare the rendered
    output. Check links, lists, forms, tables and any SVG or MathML you
    allow. Test both the content you want to keep and what should be removed.
-4. Check inline styles. Since `20261226.1`, `allowAttributes("style").onElements(...)`
+   Since `20260921.1`:
+   * `Sanitizers.TABLES` also keeps valid `colspan`, `rowspan`, `headers` and
+     `scope` attributes, and `Sanitizers.IMAGES` keeps `loading`.
+   * Text that looks like a tag is removed from `style` and `script`
+     elements that a policy keeps.
+   * An `HtmlChangeListener` can receive different reports. For example,
+     an element that a policy renames is no longer reported as discarded.
+6. Check inline styles. Since `20261226.1`, `allowAttributes("style").onElements(...)`
    uses `CssSchema.DEFAULT` when you supply neither `allowStyling` nor a
-   custom `matching(...)` policy. Properties outside that schema are dropped,
-   and so is every `url(...)` unless the policy calls `allowUrlsInStyles`.
+   custom `matching(...)` policy. Properties and values outside that schema
+   are dropped, and so is every `url(...)` unless the policy calls
+   `allowUrlsInStyles`. Absolute URLs also need `allowUrlProtocols`.
    For example, removing `display: none` can make previously hidden text
    visible. The `20261226.1` entry in the [change log](change_log.md) explains
    how to allow more. Retest combined policies as well.
-5. If you store sanitized HTML, review cached and persisted output.
-   Upgrading the JAR only affects HTML processed after the upgrade.
-   Where possible, sanitize the original input again with the updated policy.
+7. If you store sanitized HTML, treat output from an older version as
+   untrusted. Upgrading the JAR only affects HTML processed after the
+   upgrade. Sanitize the original input again with the updated policy. If you
+   no longer have it, sanitize the stored output before you serve it.
 
 See the [change log](change_log.md) for all intervening releases.
 
@@ -114,8 +135,8 @@ See the [change log](change_log.md) for all intervening releases.
 
 **Only the latest release receives updates, including security fixes.**
 Check the [security policy](SECURITY.md) for the supported version and
-private reporting instructions. Include example input and describe what
-happens when reporting a vulnerability.
+private reporting instructions. Do not open a public issue for a suspected
+bypass. In your report, include example input and what it does.
 
 Watch [security advisories](https://github.com/OWASP/java-html-sanitizer/security/advisories)
 and [releases](https://github.com/OWASP/java-html-sanitizer/releases) for updates.
@@ -198,7 +219,7 @@ need to be explicitly allowed using the `allowWithoutAttributes()`
 method if you want them to be allowed through the filter when these
 elements do not include any attributes.
 
-[Attribute policies](https://www.javadoc.io/doc/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer/latest/org/owasp/html/AttributePolicy.html) allow running custom code too.  Adding an attribute policy does not weaken the URL attribute checks, or the CSS vetting that `allowStyling` and `allowAttributes("style").globally()` set up. Without those, `allowAttributes("style").onElements(...)` vets the value against `CssSchema.DEFAULT`. A `matching(...)` policy there replaces that vetting and is the only check on the value.
+[Attribute policies](https://www.javadoc.io/doc/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer/latest/org/owasp/html/AttributePolicy.html) allow running custom code too.  Adding an attribute policy does not weaken the URL attribute checks, or the CSS vetting that `allowStyling` and `allowAttributes("style").globally()` set up. Without those, `allowAttributes("style").onElements(...)` vets the value against `CssSchema.DEFAULT`. A `matching(...)` policy there, other than `AttributePolicy.IDENTITY_ATTRIBUTE_POLICY`, replaces that vetting and is the only check on the value.
 
 ```Java
 PolicyFactory myPolicy = new HtmlPolicyBuilder()
@@ -262,8 +283,9 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
 
 ```
 
-The sanitizer applies the policy after preprocessing. Treat preprocessor input
-as untrusted and use only the final sanitized output.
+The sanitizer applies the policy to whatever a preprocessor emits. The
+preprocessor itself sees HTML that no policy has checked, so treat what it
+receives as untrusted and use only the final sanitized output.
 
 ## Telemetry
 
