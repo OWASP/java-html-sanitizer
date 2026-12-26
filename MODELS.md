@@ -4,8 +4,8 @@
 
 Use this workflow to develop and review changes to OWASP Java HTML Sanitizer.
 Model-assisted review supplements independent maintainer review.
-Use the full workflow for substantial sanitizer/security changes and focused
-review for small corrections. Follow [AGENTS.md](AGENTS.md) for security
+Choose the review stages with the scope table below.
+Follow [AGENTS.md](AGENTS.md) for security
 invariants, compatibility, tests and release restrictions, and
 [SECURITY.md](SECURITY.md) for private vulnerability handling. This document
 does not authorize publication, merging, releases, or changes to repository
@@ -39,7 +39,6 @@ Record the maintainer-reported program separately from the requested CLI
 setting and any program confirmed by the provider. If a tool returns only
 a model ID, mark program confirmation as unreported.
 
-
 Use these exact model IDs and CLI routes. This is the repository's selected
 lineup, not a request to discover the latest models. Start with the local
 commands below; do not repeat broad web searches to map model names to CLIs.
@@ -51,7 +50,7 @@ does not establish that a review ran.
 
 | Step | Model | HTML Sanitizer responsibility |
 | --- | --- | --- |
-| 1. Build | Astra 6.3 (`gpt-6.3-astra`, through Codex) | Implements one scoped issue or fix on a clean branch based on `main`, reads AGENTS.md, adds hostile-payload regression coverage, and prepares the change for review. |
+| 1. Build | Astra 6.3 (`gpt-6.3-astra`, through Codex) | Implements one scoped issue or fix on a clean branch based on `main`, reads AGENTS.md, adds regression tests for the payloads in the report or from a Blue slot, and prepares the change for review. |
 | 2. Second build | Opus 5.6 (`claude-opus-5-6`, through Claude Code) | Checks the implementation and tests, corrects gaps within scope, and simplifies code without widening policy or weakening the security invariants. |
 | 3. Independent review | Sol 6.2 (`gpt-6.2-sol`, through Codex) | Reviews Java correctness, public APIs, thread safety, and packaged Java 8/JPMS compatibility. |
 | 3. Attack review | Sol 6.1 with Daybreak Blue (`gpt-6.1-sol`, through Codex) | Challenges XSS/mXSS defenses, parser boundaries and resource bounds. Explicitly select Blue access and run the preflight below. Record the requested model ID, any returned model identity, and access program separately. |
@@ -109,9 +108,9 @@ still need adversarial review.
    revision. Do not include credentials or unrelated private files.
 3. Record `codex --version` and `claude --version`. Check Codex's authenticated
    catalog once per review session using the `model/list` procedure below.
-   Reuse that response for all Codex slots. Perform the Blue preflight once before
-   its actual review. For Claude, a successful review result is also the access
-   check; a separate greeting probe is unnecessary.
+   Reuse that response for all Codex slots. Perform the Blue preflight once for
+   each Blue model, before its review. For Claude, a successful review result is
+   also the access check; a separate greeting probe is unnecessary.
 4. Run independent reviews against that same packet. Keep each slot's role
    instruction separate from the shared evidence, then combine them into a
    retained per-slot input file. Require findings before other reviewers'
