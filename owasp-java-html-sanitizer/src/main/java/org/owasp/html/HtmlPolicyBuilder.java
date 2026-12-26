@@ -1084,17 +1084,19 @@ public class HtmlPolicyBuilder {
     Set<String> allowedProtocols = j8().setCopyOf(this.allowedProtocols);
 
     // Implement requireRelsOnLinks & skip...
-    {
-      ElementPolicy linkPolicy = elPolicies.get("a");
-      if (linkPolicy != null) {
-        RelsOnLinksPolicy relsOnLinksPolicy = RelsOnLinksPolicy.create(
-            this.extraRelsForLinks != null
-            ? this.extraRelsForLinks : j8().setOf(),
-            this.skipRelsForLinks != null
-            ? this.skipRelsForLinks : j8().setOf());
-        elPolicies.put(
-            "a",
-            ElementPolicy.Util.join(linkPolicy, relsOnLinksPolicy));
+    for (Map.Entry<String, ElementPolicy> e : elPolicies.entrySet()) {
+      boolean isLink = "a".equals(e.getKey());
+      // A custom policy can rename any other element to a.
+      if (isLink || !ElementPolicy.IDENTITY_ELEMENT_POLICY.equals(
+              e.getValue())) {
+        e.setValue(ElementPolicy.Util.join(
+            e.getValue(),
+            RelsOnLinksPolicy.create(
+                this.extraRelsForLinks != null
+                ? this.extraRelsForLinks : j8().setOf(),
+                this.skipRelsForLinks != null
+                ? this.skipRelsForLinks : j8().setOf(),
+                !isLink)));
       }
     }
 
@@ -1525,21 +1527,31 @@ public class HtmlPolicyBuilder {
       implements ElementPolicy.JoinableElementPolicy {
     final Set<String> extra;
     final Set<String> skip;
+    /**
+     * True on an element other than {@code a}, where this applies only once a
+     * custom policy has renamed the element to {@code a}.
+     */
+    final boolean onlyIfRenamed;
     final List<String> whenTargetPresent;
 
     static final RelsOnLinksPolicy EMPTY = new RelsOnLinksPolicy(
-        j8().setOf(), j8().setOf());
+        j8().setOf(), j8().setOf(), false);
 
     static RelsOnLinksPolicy create(
         Set<? extends String> extra,
-        Set<? extends String> skip) {
-      if (extra.isEmpty() && skip.isEmpty()) { return EMPTY; }
-      return new RelsOnLinksPolicy(extra, skip);
+        Set<? extends String> skip,
+        boolean onlyIfRenamed) {
+      if (extra.isEmpty() && skip.isEmpty() && !onlyIfRenamed) {
+        return EMPTY;
+      }
+      return new RelsOnLinksPolicy(extra, skip, onlyIfRenamed);
     }
 
     RelsOnLinksPolicy(
         Set<? extends String> extra,
-        Set<? extends String> skip) {
+        Set<? extends String> skip,
+        boolean onlyIfRenamed) {
+      this.onlyIfRenamed = onlyIfRenamed;
       this.extra = j8().setCopyOf(extra);
       this.skip = j8().setCopyOf(skip);
       Set<String> targetOnly = new HashSet<>();
@@ -1549,10 +1561,17 @@ public class HtmlPolicyBuilder {
       this.whenTargetPresent = j8().listCopyOf(targetOnly);
     }
 
+    /**
+     * The index of the value of the first attribute with the given name, in
+     * any case, or -1.  A custom element policy may add a name in upper case,
+     * and the renderer writes it in lower case.
+     */
     private static int indexOfAttributeValue(
         String canonAttrName, List<String> attrs) {
-      for (int i = 0, n = attrs.size(); i < n; i += 2) {
-        if (canonAttrName.equals(attrs.get(i))) {
+      int i = 0;
+      for (Iterator<String> it = attrs.iterator(); it.hasNext(); ++i) {
+        String s = it.next();
+        if ((i & 1) == 0 && canonAttrName.equals(Strings.toLowerCase(s))) {
           return i + 1;
         }
       }
@@ -1561,13 +1580,13 @@ public class HtmlPolicyBuilder {
 
     /**
      * True if attrs has a URL that browsers follow when the element is
-     * clicked: {@code href}, or {@code xlink:href} on an SVG link, which
-     * keeps the case it was allowed in.
+     * clicked: {@code href}, or {@code xlink:href} on an SVG link.  Either
+     * can be in any case, as above.
      */
     private static boolean hasLinkUrl(List<String> attrs) {
       for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
-        String name = it.next();
-        if ("href".equals(name) || "xlink:href".equals(Strings.toLowerCase(name))) {
+        String name = Strings.toLowerCase(it.next());
+        if ("href".equals(name) || "xlink:href".equals(name)) {
           return true;
         }
         if (it.hasNext()) {
@@ -1578,7 +1597,9 @@ public class HtmlPolicyBuilder {
     }
 
     public String apply(String elementName, List<String> attrs) {
-      if (hasLinkUrl(attrs)) {
+      if (hasLinkUrl(attrs)
+          && (!onlyIfRenamed
+              || "a".equals(Strings.toLowerCase(elementName)))) {
         // It's a link.
         boolean hasTarget = indexOfAttributeValue("target", attrs) >= 0;
         if (hasTarget || !extra.isEmpty()) {
@@ -1663,13 +1684,15 @@ public class HtmlPolicyBuilder {
         Iterable<? extends JoinableElementPolicy> toJoin) {
       Set<String> extra = new LinkedHashSet<>();
       Set<String> skip = new LinkedHashSet<>();
+      boolean onlyIfRenamed = true;
       for (JoinableElementPolicy ep : toJoin) {
         RelsOnLinksPolicy p = (RelsOnLinksPolicy) ep;
+        onlyIfRenamed &= p.onlyIfRenamed;
         extra.addAll(p.extra);
         skip.addAll(p.skip);
       }
       extra.removeAll(skip);
-      return RelsOnLinksPolicy.create(extra, skip);
+      return RelsOnLinksPolicy.create(extra, skip, onlyIfRenamed);
     }
   }
 }
