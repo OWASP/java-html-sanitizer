@@ -194,6 +194,26 @@ class PreprocessorTest {
     assertEquals("<b>x1</b>", b.toFactory().sanitize("<b>x</b>"));
   }
 
+  /** Composing a processor with itself doubles it at no cost in memory. */
+  @Test
+  void aSharedCompositionIsNotSpreadOutInMemory() {
+    int[] wrapped = new int[1];
+    HtmlStreamEventProcessor explicit = sink -> {
+      ++wrapped[0];
+      return sink;
+    };
+    for (int i = 0; i < 26; ++i) {
+      explicit = HtmlStreamEventProcessor.Processors.compose(
+          explicit, explicit);
+    }
+    PolicyFactory f = new HtmlPolicyBuilder().allowElements("b")
+        .withPreprocessor(marker("1")).toFactory();
+    StringBuilder out = new StringBuilder();
+    HtmlSanitizer.sanitize("<b>x</b>", f.apply(renderer(out)), explicit);
+    assertEquals("<b>x1</b>", out.toString());
+    assertEquals(1 << 26, wrapped[0]);
+  }
+
   /** The balancer has to see the policy itself, whichever path is used. */
   @Test
   void everyPathBalancesAlike() {

@@ -299,6 +299,24 @@ class GuardOrderTest {
     }
   }
 
+  /** The factory that requires the rels may know nothing of the renaming. */
+  @Test
+  void aRequirementOnAnElementHoldsWhenAnotherFactoryRenamesIt() {
+    PolicyFactory requires = new HtmlPolicyBuilder().allowElements("span")
+        .allowWithoutAttributes("span").requireRelsOnLinks("nofollow")
+        .toFactory();
+    PolicyFactory rename = new HtmlPolicyBuilder()
+        .allowElements((name, attrs) -> "a", "span")
+        .allowAttributes("href").onElements("span").toFactory();
+    for (PolicyFactory f : Arrays.asList(
+        requires.and(rename), rename.and(requires))) {
+      assertEquals("<a href=\"/ok\" rel=\"nofollow\">x</a>",
+          f.sanitize("<span href='/ok'>x</span>"));
+    }
+    assertEquals("<span>x</span>",
+        requires.sanitize("<span href='/ok'>x</span>"));
+  }
+
   /** What the renaming factory skips cannot undo what links require. */
   @Test
   void aSkipOnTheRenamedElementDoesNotCancelWhatLinksRequire() {
