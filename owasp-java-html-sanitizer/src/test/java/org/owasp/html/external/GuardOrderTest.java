@@ -2,8 +2,11 @@
 
 package org.owasp.html.external;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -16,12 +19,15 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
 import org.owasp.html.CssSchema;
 import org.owasp.html.ElementPolicy;
 import org.owasp.html.ElementPolicy.JoinableElementPolicy;
+import org.owasp.html.Handler;
 import org.owasp.html.HtmlPolicyBuilder;
+import org.owasp.html.HtmlSanitizer;
+import org.owasp.html.HtmlStreamRenderer;
 import org.owasp.html.PolicyFactory;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.owasp.html.AttributePolicy.IDENTITY_ATTRIBUTE_POLICY;
 
@@ -257,11 +263,80 @@ class GuardOrderTest {
             "<a href=\"/ok\" target=\"w\" rel=\"nofollow noopener noreferrer\">",
             g.sanitize("<" + name + " href='/ok' target='w'>x</" + name + ">"));
       }
-      // Not links once all policies have run, so nothing is added.
+      // The builder promises rel values only on a.
       assertEquals("<b href=\"/ok\" target=\"w\">x</b>",
           g.sanitize("<b href='/ok' target='w'>x</b>"));
       assertEquals("<area href=\"/ok\" target=\"w\" />",
           g.sanitize("<area href='/ok' target='w'>"));
+    }
+  }
+
+  @Test
+  void linkGuardAppliesWhicheverFactoryRenames() {
+    PolicyFactory rename = new HtmlPolicyBuilder()
+        .allowElements((name, attrs) -> "a", "span")
+        .allowAttributes("href", "target").globally().toFactory();
+    PolicyFactory skip = new HtmlPolicyBuilder().allowElements("a")
+        .skipRelsOnLinks("noopener").toFactory();
+    String input = "<span href='/ok' target='w'>x</span>";
+    for (String[] elements : new String[][] { { "a" }, { "a", "span" } }) {
+      PolicyFactory links = new HtmlPolicyBuilder().allowElements(elements)
+          .requireRelsOnLinks("nofollow").toFactory();
+      for (PolicyFactory f : Arrays.asList(
+          links.and(rename), rename.and(links),
+          links.and(rename).and(rename), rename.and(links.and(links)))) {
+        assertRels(
+            "<a href=\"/ok\" target=\"w\" rel=\"nofollow noopener noreferrer\">",
+            f.sanitize(input));
+      }
+      for (PolicyFactory f : Arrays.asList(
+          links.and(rename).and(skip), skip.and(links.and(rename)),
+          rename.and(skip).and(links))) {
+        assertRels(
+            "<a href=\"/ok\" target=\"w\" rel=\"nofollow noreferrer\">",
+            f.sanitize(input));
+      }
+    }
+  }
+
+  /** Time and memory have to be linear in the number of attributes. */
+  @Test
+  void linkGuardReadsManyAttributes() {
+    PolicyFactory f = new HtmlPolicyBuilder()
+        .allowElements((name, attrs) -> "a", "span")
+        .allowElements((name, attrs) -> name, "a", "b")
+        .allowAttributes("x", "href", "target").globally()
+        .requireRelsOnLinks("nofollow").toFactory();
+    int n = 200000;
+    StringBuilder out = new StringBuilder();
+    for (String name : new String[] { "a", "b", "span" }) {
+      for (List<String> attrs : Arrays.asList(
+          new ArrayList<String>(), new LinkedList<String>())) {
+        for (int i = 0; i < n; ++i) {
+          attrs.add("x");
+          attrs.add("");
+        }
+        attrs.addAll(Arrays.asList("href", "/ok", "target", "w"));
+        out.setLength(0);
+        HtmlSanitizer.Policy policy = f.apply(
+            HtmlStreamRenderer.create(out, Handler.DO_NOTHING));
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+          policy.openDocument();
+          policy.openTag(name, attrs);
+          policy.closeDocument();
+        });
+        String tag = out.substring(0, out.indexOf(">") + 1);
+        assertEquals(
+            "b".equals(name) ? -1 : tag.lastIndexOf(" rel=\""),
+            tag.indexOf(" rel=\""));
+        if (!"b".equals(name)) {
+          int rel = tag.indexOf(" rel=\"") + 6;
+          assertEquals(
+              new HashSet<>(Arrays.asList(
+                  "nofollow", "noopener", "noreferrer")),
+              rels(tag, rel));
+        }
+      }
     }
   }
 
@@ -392,13 +467,51 @@ class GuardOrderTest {
   }
 
   @Test
-  void aStrategyThatReturnsALaterPolicyDoesNotMoveItForward() {
-    AttributePolicy css = CssSchema.DEFAULT.toAttributePolicy();
-    Strategy toCss = policies -> (JoinableAttributePolicy) css;
-    AttributePolicy joined = AttributePolicy.Util.join(
-        new Rewrite(v -> v, toCss), new Rewrite(v -> v, toCss),
-        new Rewrite("position:fixed"), css);
-    assertNull(joined.apply("a", "style", "color:red"));
+  void aPolicyThatTwoStrategiesReturnRunsOnceInItsFirstPlace() {
+    Rewrite p = new Rewrite(v -> v + "p", policies -> policies.iterator().next());
+    Rewrite q = new Rewrite(v -> v + "q", policies -> policies.iterator().next());
+    Strategy toP = policies -> p;
+    Rewrite r = new Rewrite(v -> v + "r", toP);
+    Rewrite s = new Rewrite(v -> v + "s", toP);
+    assertEquals("xpq", AttributePolicy.Util.join(p, q, r, s)
+        .apply("a", "class", "x"));
+    assertEquals("xpq", AttributePolicy.Util.join(r, s, q, p)
+        .apply("a", "class", "x"));
+  }
+
+  /** Which of the policies for url(...) runs first decides what is kept. */
+  @Test
+  void theBuildersUrlPolicyForStylesSeesWhatAnApplicationsCssPolicyReturns() {
+    AttributePolicy css = CssSchema.DEFAULT.toAttributePolicy(
+        u -> "/first".equals(u) ? "/second" : null);
+    HtmlPolicyBuilder b = new HtmlPolicyBuilder().allowElements("p")
+        .allowStyling().allowAttributes("style").matching(css).onElements("p");
+    String input = "<p style='background-image:url(/first)'>x</p>";
+    assertEquals("<p>x</p>", b.allowUrlsInStyles(
+        (e, n, u) -> "/first".equals(u) ? u : null)
+        .toFactory().sanitize(input));
+    assertEquals(
+        "<p style=\"background-image:url(&#39;/third&#39;)\">x</p>",
+        b.allowUrlsInStyles((e, n, u) -> "/second".equals(u) ? "/third" : null)
+        .toFactory().sanitize(input));
+  }
+
+  /** Each factory's allowlist applies to what the other's policy returns. */
+  @Test
+  void joinedPresentationGuardsCheckRewrittenUrls() {
+    PolicyFactory secure = builder("path").allowAttributes("fill")
+        .onElements("path").toFactory();
+    PolicyFactory rewriting = builder("path").allowUrlProtocols("http")
+        .allowUrlsInStyles((e, n, u) -> u.replace("https:", "http:"))
+        .allowAttributes("fill").onElements("path").toFactory();
+    String input = "<path fill='url(https://example.org/)'></path>";
+    assertEquals(
+        "<path fill=\"url(&#39;http://example.org/&#39;)\"></path>",
+        rewriting.sanitize(input));
+    for (PolicyFactory f : Arrays.asList(
+        secure.and(rewriting), rewriting.and(secure))) {
+      assertEquals("<path></path>", f.sanitize(input));
+    }
   }
 
   @Test

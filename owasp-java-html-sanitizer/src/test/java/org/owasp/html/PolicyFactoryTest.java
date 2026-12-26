@@ -28,6 +28,7 @@
 package org.owasp.html;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -36,6 +37,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 final class PolicyFactoryTest {
 
@@ -91,7 +93,7 @@ final class PolicyFactoryTest {
   }
 
   @Test
-  void testAndLetsAnimationsDoWhatTheCombinedPolicyAllows() {
+  void testAndKeepsEachAnimationGuardWhenItDropsAnElementsRejection() {
     PolicyFactory set = new HtmlPolicyBuilder().allowElements("svg", "set")
         .allowAttributes("class").globally()
         .allowAttributes("attributeName").onElements("set").toFactory();
@@ -170,6 +172,28 @@ final class PolicyFactoryTest {
         narrow.and(set).and(animate), animate.and(narrow).and(set))) {
       assertEquals(expected, f.sanitize(kept));
     }
+  }
+
+  /** Joining again must not add a guard to run each time. */
+  @Test
+  void testAndJoinsAttributeNameGuardsIntoOne() {
+    PolicyFactory f = new HtmlPolicyBuilder().allowElements("svg", "set")
+        .allowAttributes("class").globally()
+        .allowAttributes("attributeName").onElements("set").toFactory();
+    PolicyFactory g = f;
+    for (int i = 0; i < 20000; ++i) {
+      g = g.and(new HtmlPolicyBuilder().toFactory());
+    }
+    String input = "<svg><set attributeName=\"class\"></set></svg>";
+    StringBuilder many = new StringBuilder("<svg>");
+    for (int i = 0; i < 20000; ++i) {
+      many.append("<set attributeName=\"class\"></set>");
+    }
+    String html = many.append("</svg>").toString();
+    PolicyFactory joined = g;
+    assertEquals(input, joined.sanitize(input));
+    assertEquals(html, assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> joined.sanitize(html)));
   }
 
   /**

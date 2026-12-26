@@ -128,6 +128,48 @@ class PreprocessorTest {
     assertEquals("<b>x1</b>", out.toString());
   }
 
+  @Test
+  void anExplicitPreprocessorAmongSeveralRunsOnce() {
+    HtmlStreamEventProcessor p = marker("1");
+    HtmlStreamEventProcessor q = marker("2");
+    HtmlStreamEventProcessor other = marker("0");
+    PolicyFactory builder = new HtmlPolicyBuilder().allowElements("b")
+        .withPreprocessor(p).withPreprocessor(q).toFactory();
+    PolicyFactory joined = new HtmlPolicyBuilder().allowElements("b")
+        .withPreprocessor(p).toFactory().and(new HtmlPolicyBuilder()
+            .allowElements("b").withPreprocessor(q).toFactory());
+    Map<HtmlStreamEventProcessor, String> expected = new LinkedHashMap<>();
+    expected.put(p, "<b>x12</b>");
+    expected.put(q, "<b>x12</b>");
+    expected.put(HtmlStreamEventProcessor.Processors.compose(p, q),
+        "<b>x12</b>");
+    expected.put(HtmlStreamEventProcessor.Processors.compose(q, p),
+        "<b>x12</b>");
+    expected.put(HtmlStreamEventProcessor.Processors.compose(p, other),
+        "<b>x012</b>");
+    expected.put(marker("1"), "<b>x112</b>");
+    StringBuilder out = new StringBuilder();
+    for (PolicyFactory f : Arrays.asList(builder, joined)) {
+      expected.forEach((explicit, output) -> {
+        out.setLength(0);
+        HtmlSanitizer.sanitize("<b>x</b>", f.apply(renderer(out)), explicit);
+        assertEquals(output, out.toString());
+        out.setLength(0);
+        HtmlSanitizer.sanitize(
+            "<b>x</b>", f.apply(renderer(out), LISTENER, null), explicit);
+        assertEquals(output, out.toString());
+      });
+    }
+  }
+
+  @Test
+  void aPreprocessorAddedTwiceToABuilderStillRunsTwice() {
+    HtmlStreamEventProcessor p = marker("1");
+    everyPath(new HtmlPolicyBuilder().allowElements("b")
+        .withPreprocessor(p).withPreprocessor(p), "<b>x</b>").forEach(
+            (path, output) -> assertEquals("<b>x11</b>", output, path));
+  }
+
   /** The balancer has to see the policy itself, whichever path is used. */
   @Test
   void everyPathBalancesAlike() {
