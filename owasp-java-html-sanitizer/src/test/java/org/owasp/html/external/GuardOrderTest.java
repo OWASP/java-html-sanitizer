@@ -142,6 +142,26 @@ class GuardOrderTest {
   }
 
   @Test
+  void combinedPolicyChecksTheRewrittenAnimationTarget() {
+    PolicyFactory constraint = new HtmlPolicyBuilder()
+        .allowAttributes("class").matching(false, "ok").globally().toFactory();
+    AttributePolicy plain = (e, n, v) -> "class";
+    for (AttributePolicy rewrite : Arrays.asList(plain, new Rewrite("class"))) {
+      PolicyFactory animation = new HtmlPolicyBuilder()
+          .allowElements("svg", "set")
+          .allowAttributes("class", "width").globally()
+          .allowAttributes("attributeName").matching(rewrite).onElements("set")
+          .allowAttributes("to").onElements("set").toFactory();
+      String input = "<svg><set attributeName='width' to='bad'></set></svg>";
+      String expected = "<svg><set to=\"bad\"></set></svg>";
+      assertEquals("<svg><set attributeName=\"class\" to=\"bad\"></set></svg>",
+          animation.sanitize(input));
+      assertEquals(expected, animation.and(constraint).sanitize(input));
+      assertEquals(expected, constraint.and(animation).sanitize(input));
+    }
+  }
+
+  @Test
   void protocolGuardChecksRewritesInsideCss() {
     PolicyFactory base = builder("path")
         .allowAttributes("fill").onElements("path").toFactory();
