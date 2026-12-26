@@ -170,6 +170,30 @@ class PreprocessorTest {
             (path, output) -> assertEquals("<b>x11</b>", output, path));
   }
 
+  /** Neither may take stack in proportion to the number of processors. */
+  @Test
+  void anyNumberOfPreprocessorsCanBeComposed() {
+    int n = 100000;
+    int[] wrapped = new int[1];
+    HtmlStreamEventProcessor same = sink -> {
+      ++wrapped[0];
+      return sink;
+    };
+    HtmlPolicyBuilder b = new HtmlPolicyBuilder().allowElements("b");
+    HtmlStreamEventProcessor explicit = marker("0");
+    for (int i = 0; i < n; ++i) {
+      b.withPreprocessor(same);
+      explicit = HtmlStreamEventProcessor.Processors.compose(
+          sink -> sink, explicit);
+    }
+    b.withPreprocessor(marker("1"));
+    StringBuilder out = new StringBuilder();
+    HtmlSanitizer.sanitize("<b>x</b>", b.build(renderer(out)), explicit);
+    assertEquals("<b>x01</b>", out.toString());
+    assertEquals(n, wrapped[0]);
+    assertEquals("<b>x1</b>", b.toFactory().sanitize("<b>x</b>"));
+  }
+
   /** The balancer has to see the policy itself, whichever path is used. */
   @Test
   void everyPathBalancesAlike() {

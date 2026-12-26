@@ -299,23 +299,81 @@ class GuardOrderTest {
     }
   }
 
+  /** What the renaming factory skips cannot undo what links require. */
+  @Test
+  void aSkipOnTheRenamedElementDoesNotCancelWhatLinksRequire() {
+    PolicyFactory links = new HtmlPolicyBuilder().allowElements("a")
+        .allowAttributes("href", "target").onElements("a")
+        .requireRelsOnLinks("nofollow").toFactory();
+    PolicyFactory rename = new HtmlPolicyBuilder()
+        .allowElements((name, attrs) -> "a", "span")
+        .allowAttributes("href", "target").onElements("span")
+        .requireRelsOnLinks("ugc")
+        .skipRelsOnLinks("nofollow", "noopener", "noreferrer").toFactory();
+    String input = " href='/ok' target='w'>x";
+    assertRels("<a href=\"/ok\" target=\"w\" rel=\"ugc\">",
+        rename.sanitize("<span" + input));
+    for (PolicyFactory f : Arrays.asList(
+        links.and(rename), rename.and(links),
+        rename.and(links).and(rename), links.and(rename).and(links))) {
+      assertRels(
+          "<a href=\"/ok\" target=\"w\" rel=\"ugc nofollow noopener noreferrer\">",
+          f.sanitize("<span" + input));
+      assertRels(
+          "<a href=\"/ok\" target=\"w\" rel=\"nofollow noopener noreferrer\">",
+          f.sanitize("<a" + input));
+    }
+  }
+
+  /** Rebuilding the guard after and() must not join custom policies again. */
+  @Test
+  void andRunsACustomStrategyOnlyOnWhatItWasGiven() {
+    Strategy last = policies -> {
+      JoinableAttributePolicy result = null;
+      for (JoinableAttributePolicy p : policies) { result = p; }
+      return result;
+    };
+    Rewrite toWidth = new Rewrite(v -> "width", last);
+    Strategy returnsToWidth = policies -> toWidth;
+    HtmlPolicyBuilder b = new HtmlPolicyBuilder().allowElements("svg", "set")
+        .allowAttributes("class", "width").globally();
+    PolicyFactory f = b.allowAttributes("attributeName")
+        .matching(new Rewrite(v -> v, returnsToWidth))
+        .matching(new Rewrite(v -> v, last)).onElements("set").toFactory();
+    PolicyFactory g = new HtmlPolicyBuilder().allowElements("svg", "set")
+        .allowAttributes("class", "width").globally()
+        .allowAttributes("attributeName")
+        .matching(new Rewrite(v -> v, returnsToWidth))
+        .onElements("set").toFactory();
+    assertEquals("<svg><set attributeName=\"width\"></set></svg>",
+        f.and(g).sanitize("<svg><set attributeName='class'></set></svg>"));
+  }
+
   /** Time and memory have to be linear in the number of attributes. */
   @Test
   void linkGuardReadsManyAttributes() {
+    // The sanitizer drops repeated names before the element policy runs, so
+    // that policy has to add them for the guard to see them.
+    int[] seen = new int[1];
+    ElementPolicy addMany = (name, attrs) -> {
+      List<String> given = new ArrayList<>(attrs);
+      attrs.clear();
+      for (int i = 0; i < 200000; ++i) {
+        attrs.add("x");
+        attrs.add("");
+      }
+      attrs.addAll(given);
+      seen[0] = attrs.size() / 2;
+      return "span".equals(name) ? "a" : name;
+    };
     PolicyFactory f = new HtmlPolicyBuilder()
-        .allowElements((name, attrs) -> "a", "span")
-        .allowElements((name, attrs) -> name, "a", "b")
+        .allowElements(addMany, "a", "b", "span")
         .allowAttributes("x", "href", "target").globally()
         .requireRelsOnLinks("nofollow").toFactory();
-    int n = 200000;
     StringBuilder out = new StringBuilder();
     for (String name : new String[] { "a", "b", "span" }) {
       for (List<String> attrs : Arrays.asList(
           new ArrayList<String>(), new LinkedList<String>())) {
-        for (int i = 0; i < n; ++i) {
-          attrs.add("x");
-          attrs.add("");
-        }
         attrs.addAll(Arrays.asList("href", "/ok", "target", "w"));
         out.setLength(0);
         HtmlSanitizer.Policy policy = f.apply(
@@ -325,6 +383,7 @@ class GuardOrderTest {
           policy.openTag(name, attrs);
           policy.closeDocument();
         });
+        assertEquals(200002, seen[0]);
         String tag = out.substring(0, out.indexOf(">") + 1);
         assertEquals(
             "b".equals(name) ? -1 : tag.lastIndexOf(" rel=\""),

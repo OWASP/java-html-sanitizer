@@ -88,6 +88,7 @@ class StylingPolicyTest {
       assertSanitizedCss("width:1px", css + ";width:1px");
       assertSanitizedCss("width:1px", "width:1px;" + css);
     }
+    assertSanitizedCss("color:red", "color:!important red");
     String many = repeat("--x:!important;", 200000);
     assertNull(assertTimeoutPreemptively(
         Duration.ofSeconds(20), () -> sanitizeCss(many)));

@@ -143,7 +143,7 @@ final class PolicyFactoryTest {
   }
 
   @Test
-  void testAndKeepsAnimationTargetsThatNobodyConstrains() {
+  void testAndKeepsEachElementsOwnUnconstrainedAnimationTargets() {
     PolicyFactory set = new HtmlPolicyBuilder().allowElements("svg", "set")
         .allowAttributes("class", "width").globally()
         .allowAttributes("attributeName").onElements("set").toFactory();
@@ -176,7 +176,7 @@ final class PolicyFactoryTest {
 
   /** Joining again must not add a guard to run each time. */
   @Test
-  void testAndJoinsAttributeNameGuardsIntoOne() {
+  void testRepeatedAndStaysFastWithAttributeNameGuards() {
     PolicyFactory f = new HtmlPolicyBuilder().allowElements("svg", "set")
         .allowAttributes("class").globally()
         .allowAttributes("attributeName").onElements("set").toFactory();
