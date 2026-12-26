@@ -1,23 +1,27 @@
 # OWASP Java HTML Sanitizer
 
-[![Build](https://github.com/OWASP/java-html-sanitizer/actions/workflows/build.yml/badge.svg)](https://github.com/OWASP/java-html-sanitizer/actions/workflows/build.yml) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/2602/badge)](https://www.bestpractices.dev/projects/2602) [![Maven Central](https://img.shields.io/maven-central/v/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer.svg)](https://search.maven.org/artifact/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer)
+[![Build](https://github.com/OWASP/java-html-sanitizer/actions/workflows/build.yml/badge.svg)](https://github.com/OWASP/java-html-sanitizer/actions/workflows/build.yml) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/2602/badge)](https://www.bestpractices.dev/projects/2602) [![Maven Central](https://img.shields.io/maven-central/v/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer.svg)](https://central.sonatype.com/artifact/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer)
 
+OWASP Java HTML Sanitizer helps prevent cross-site scripting (XSS) when
+you embed untrusted HTML in a web page.
+Choose a [prepackaged policy](#prepackaged-policies) or
+[build your own](#crafting-a-policy) to specify which elements, attributes
+and URL protocols to keep.
 
-A fast and easy to configure HTML Sanitizer written in Java which lets
-you include HTML authored by third-parties in your web application while
-protecting against XSS.
+**Java 8+ · Zero runtime dependencies.** The published JAR includes both
+compatibility shims. You only need the sanitizer dependency.
 
-The sanitizer JAR has no runtime dependencies.  Its only compile-time
-dependency is `spotbugs-annotations` (provided scope, annotations only);
-the other jars are only needed by the test suite.
+[Latest hosted Javadocs](https://javadoc.io/doc/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer/latest/index.html) ·
+[Release notes](change_log.md) ·
+[Latest GitHub release](https://github.com/OWASP/java-html-sanitizer/releases/latest) ·
+[Security policy](SECURITY.md)
 
-This code was written with security best practices in mind, has an
-extensive test suite, and has undergone
-[adversarial security review](docs/attack_review_ground_rules.md).
-
-## Table Of Contents
+## Table of Contents
 
 *  [Getting Started](#getting-started)
+*  [Java compatibility](#java-compatibility)
+*  [Upgrading from 20240325.1](#upgrading-from-202403251)
+*  [Security maintenance and supported versions](#security-maintenance-and-supported-versions)
 *  [Repository Layout](#repository-layout)
 *  [Prepackaged Policies](#prepackaged-policies)
 *  [Crafting a policy](#crafting-a-policy)
@@ -31,12 +35,86 @@ extensive test suite, and has undergone
 
 ## Getting Started
 
-[Getting Started](docs/getting_started.md) includes instructions on
-how to get started with or without Maven.
+Use [Maven Central](https://central.sonatype.com/artifact/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer) and pin an exact version.
+The examples below use `20261226.1`. Check the badge above for the latest release.
+
+### Maven
+
+Add this dependency inside `<dependencies>` in your `pom.xml`.
+
+```xml
+<dependency>
+    <groupId>com.googlecode.owasp-java-html-sanitizer</groupId>
+    <artifactId>owasp-java-html-sanitizer</artifactId>
+    <version>20261226.1</version>
+</dependency>
+```
+
+### Gradle
+
+The same declaration works in `build.gradle.kts` (Kotlin) and `build.gradle` (Groovy).
+
+```kotlin
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation("com.googlecode.owasp-java-html-sanitizer:owasp-java-html-sanitizer:20261226.1")
+}
+```
+
+Configure Renovate or Dependabot to open pull requests for newer versions.
+Avoid version ranges and dynamic selectors such as `+`. Review the
+[release notes](change_log.md) and run your policy tests before merging.
+
+See the [Maven guide](docs/maven.md) for module path and bytecode checks,
+or [Getting Started](docs/getting_started.md) for installation without Maven.
+If the hosted Javadocs lag behind a release, download the
+[20261226.1 Javadoc JAR](https://repo.maven.apache.org/maven2/com/googlecode/owasp-java-html-sanitizer/owasp-java-html-sanitizer/20261226.1/owasp-java-html-sanitizer-20261226.1-javadoc.jar) and open `index.html` after extracting it.
+
+## Java compatibility
+
+| Task | Java requirement |
+| --- | --- |
+| Run an application with the published JAR | Java 8 or newer |
+| Use the Java module path (JPMS) | Java 9 or newer. Use `requires owasp.java.html.sanitizer;` |
+| Build and test the sanitizer from source | JDK 11 or newer. CI runs on JDK 11, 17, 21 and 25 |
+
+## Upgrading from 20240325.1
+
+1. Update the sanitizer version in your build. Remove any explicit
+   `java8-shim` or `java10-shim` dependencies. Since `20260921.1` both
+   ship inside the sanitizer JAR. Modular applications should import
+   only the exported `org.owasp.html` package.
+2. Run your policies against representative HTML and compare the rendered
+   output. Check links, lists, forms, tables and any SVG or MathML you
+   allow. Test both the content you want to keep and what should be removed.
+3. Check inline styles. In `20261226.1`, `allowAttributes("style").onElements(...)`
+   uses `CssSchema.DEFAULT` when you supply neither `allowStyling` nor a
+   custom `matching(...)` policy. For example, removing `display: none` can
+   make previously hidden text visible. Retest combined policies as well.
+4. If you store sanitized HTML, review cached and persisted output.
+   Upgrading the JAR only affects HTML processed after the upgrade.
+   Where possible, sanitize the original input again with the updated policy.
+
+See the [change log](change_log.md) for all intervening releases.
+
+## Security maintenance and supported versions
+
+**Only the latest release receives updates, including security fixes.**
+Check the [security policy](SECURITY.md) for the supported version and
+private reporting instructions. Include example input and describe what
+happens when reporting a vulnerability.
+
+Watch [security advisories](https://github.com/OWASP/java-html-sanitizer/security/advisories)
+and [releases](https://github.com/OWASP/java-html-sanitizer/releases) for updates.
+See the [vulnerability history](docs/vulnerabilities.md) and
+[attack review ground rules](docs/attack_review_ground_rules.md) for details.
 
 ## Repository Layout
 
-Building requires JDK 11 or newer.  From the repository root, build all Maven
+From the repository root, build all Maven
 modules and run their tests with:
 
 ```sh
@@ -106,7 +184,7 @@ String safeHTML = policy.sanitize(untrustedHTML);
 ```
 
 Please note that the elements "a", "font", "img", "input" and "span"
-need to be explicitly whitelisted using the `allowWithoutAttributes()`
+need to be explicitly allowed using the `allowWithoutAttributes()`
 method if you want them to be allowed through the filter when these
 elements do not include any attributes.
 
@@ -174,8 +252,8 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
 
 ```
 
-Preprocessing happens before a policy is applied, so cannot affect the security
-of the output.
+The sanitizer applies the policy after preprocessing. Treat preprocessor input
+as untrusted and use only the final sanitized output.
 
 ## Telemetry
 
@@ -224,16 +302,10 @@ See ["Why sanitize when you can validate"](https://github.com/OWASP/java-html-sa
 
 ## Questions?
 
-If you wish to report a vulnerability, please see the
-[security policy](SECURITY.md) and the
-[attack review ground rules](docs/attack_review_ground_rules.md).
-
-Subscribe to the
-[mailing list](https://groups.google.com/g/owasp-java-html-sanitizer-support)
-or watch this repository's
-[releases](https://github.com/OWASP/java-html-sanitizer/releases) and
-[security advisories](https://github.com/OWASP/java-html-sanitizer/security/advisories)
-to be notified of known [Vulnerabilities](docs/vulnerabilities.md) and important updates.
+Ask in [GitHub Discussions](https://github.com/OWASP/java-html-sanitizer/discussions/categories/q-a)
+or subscribe to the
+[mailing list](https://groups.google.com/g/owasp-java-html-sanitizer-support).
+For vulnerabilities, follow the [private reporting instructions](SECURITY.md).
 
 ## Contributing
 
