@@ -27,6 +27,13 @@ Most recent at top.
     * Links now get their `rel` values when a custom element policy renames
       another element to `a`, adds `href`, `target` or `rel` in upper case, or
       is a `JoinableElementPolicy` from another factory joined with `and()`.
+    * `!important` with no allowed value in front of it, as in
+      `position:!important`, no longer keeps the name of a CSS property that
+      the policy does not allow.
+    * Docs: the Javadoc of `allowStyling()` said that styled content cannot
+      cover anything else on the page.  It can, for example with a very large
+      `outline`.  The Javadoc now says so and recommends a container that
+      clips what is inside it.
     * Docs: the README has Maven and Gradle examples, a Java compatibility
       table, the supported versions policy and a guide to upgrading from
       20240325.1.  The Maven guide recommends pinned versions, no longer

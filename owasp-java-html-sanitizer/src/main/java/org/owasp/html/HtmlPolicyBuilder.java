@@ -678,15 +678,20 @@ public class HtmlPolicyBuilder {
    * color, font-size, type-face, and other styling using the default schema;
    * but which does not allow content to escape its clipping context.
    * <p>
-   * "Does not allow content to escape its clipping context" is the reason
+   * That is the reason
    * {@link CssSchema#DEFAULT} withholds every property that changes how an
    * element takes part in page layout: {@code display}, {@code position},
    * {@code float}, {@code clear}, {@code overflow}, {@code z-index},
    * {@code opacity}, {@code visibility}, the offsets, and the flexbox, grid
-   * and {@code transform} families.  A style attribute can restyle content,
-   * but it cannot reposition it, lay something over the top of it, or hide
-   * it.  Note that this excludes {@code display:block} just as it excludes
+   * and {@code transform} families.  Note that this excludes {@code display:block} just as it excludes
    * {@code display:none} -- the whole property is withheld, not a few values.
+   * <p>
+   * What an element paints can still reach past its own box.  The default
+   * schema does not limit the size of an {@code outline}, a
+   * {@code box-shadow}, a {@code text-shadow} or a {@code text-indent}, so
+   * untrusted content can paint over the page around it.  Put sanitized
+   * output that may have styles in a container that clips, for example one
+   * with {@code overflow:hidden} or {@code contain:paint}.
    * <p>
    * A policy that needs layout control can opt in with
    * {@link CssSchema#union}, which is the supported way to widen the default

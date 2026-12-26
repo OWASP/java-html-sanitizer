@@ -268,7 +268,10 @@ final class StylingPolicy extends PolicyGuard
       public void identifier(String uncanonToken) {
         String token = Strings.toLowerCase(uncanonToken);
         if ("!".equals(lastToken) && "important".equals(token)) {
-          emitToken("!important");
+          // On its own it is not a value.  It would keep the name of a
+          // property that the schema does not allow, and a browser reads
+          // --x:!important as a custom property with an empty value.
+          if (hasTokens) { emitToken("!important"); }
         } else if (cssProperty.literals.contains(token)) {
           emitToken(token);
         } else if ((cssProperty.bits & IDENT_TO_STRING) == IDENT_TO_STRING
