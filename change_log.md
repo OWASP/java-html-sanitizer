@@ -11,7 +11,8 @@ Most recent at top.
       runs where the builder has it, after the others that you pass.  A new
       object that does the same job does run as well.  If you wrap the policy
       in a `Policy` of your own, change nothing: the sanitizer cannot see the
-      preprocessor there.
+      preprocessor there.  An `HtmlChangeListener` on these paths no longer
+      hears of what the preprocessor removes first.
     * The built-in URL, CSS and SVG checks now run after every custom
       attribute policy.  Before, a policy that implements
       `JoinableAttributePolicy`, or one from `CssSchema.toAttributePolicy` on
@@ -26,7 +27,8 @@ Most recent at top.
       sees the URL that the function you gave to `toAttributePolicy` returns,
       where it could see the original URL before.  If it decides by the
       original URL, for example by its host, make the same check in that
-      function.
+      function.  The function also receives URLs in properties that the
+      builder then drops.
     * The check on an SVG animation's `attributeName` also runs after custom
       policies now, so it checks the name that they return.  A custom policy
       now sees names that the check would reject, and may replace one with a
