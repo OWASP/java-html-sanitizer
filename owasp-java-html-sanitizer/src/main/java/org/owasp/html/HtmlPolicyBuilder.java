@@ -600,9 +600,10 @@ public class HtmlPolicyBuilder {
    * The guard runs after any policies attached to the attribute with
    * {@link AttributeBuilder#matching(AttributePolicy) matching}, and after
    * the policy given to {@link #allowUrlsInStyles}, so it vets the value
-   * they produce.  They in turn see the value before the guard has vetted
-   * or normalized it, so a policy that rewrites URLs must vet the protocol
-   * itself; see {@code matching} for the details and an example.
+   * they produce.  The first of them sees a trimmed value, and all of them
+   * run before the guard has vetted the protocol or percent-encoded anything,
+   * so a policy that rewrites URLs must vet the protocol itself; see
+   * {@code matching} for the details and an example.
    * <p>
    * Do not allow any <code>*script</code> such as <code>javascript</code>
    * protocols if you might use this policy with untrusted code.
@@ -762,9 +763,9 @@ public class HtmlPolicyBuilder {
    * <b>This method only narrows what is allowed; it cannot widen it.</b>  A
    * URL has to clear both the policy given here and the protocol guard built
    * from {@link #allowUrlProtocols(String...)}, in that order.  The policy
-   * runs first, so it sees each URL before the guard has vetted or
-   * normalized it and can be handed a {@code javascript:} URL the builder
-   * never allowed.  That is harmless for a policy that only accepts or
+   * sees each URL without the whitespace around it.  It runs before the guard
+   * has vetted the protocol, so it can be handed a {@code javascript:} URL the
+   * builder never allowed.  That is harmless for a policy that only accepts or
    * rejects, since the guard still rejects the URL afterwards, but a policy
    * that rewrites URLs must vet the protocol itself, as
    * {@link AttributeBuilder#matching(AttributePolicy) matching} describes.
@@ -840,6 +841,9 @@ public class HtmlPolicyBuilder {
       AttributePolicy makeGuard(AttributeGuardIntermediates intermediates) {
         return intermediates.urlAttributePolicy;
       }
+
+      @Override
+      boolean trimsValue() { return true; }
     };
     for (String urlAttributeName : new String[] {
         "action", "archive", "background", "cite", "classid", "codebase", "data",
@@ -861,6 +865,9 @@ public class HtmlPolicyBuilder {
         return stylingPolicy(intermediates.cssSchema, intermediates);
       }
 
+      @Override
+      boolean trimsValue() { return false; }
+
     });
     // An SVG animation (set, animate, ...) rewrites the attribute that its
     // attributeName names, on its parent or on the element its href targets,
@@ -878,6 +885,9 @@ public class HtmlPolicyBuilder {
             animatable.contains(value) ? value : null;
       }
 
+      @Override
+      boolean trimsValue() { return false; }
+
     });
     // imagesrcset is the srcset of <link rel=preload as=image>, with the same
     // syntax, and browsers fetch its URLs as they do those in srcset.
@@ -887,6 +897,9 @@ public class HtmlPolicyBuilder {
       AttributePolicy makeGuard(AttributeGuardIntermediates intermediates) {
         return new SrcsetAttributePolicy(intermediates.urlAttributePolicy);
       }
+
+      @Override
+      boolean trimsValue() { return true; }
 
     };
     builder.put("srcset", srcsetGuard);
@@ -900,6 +913,9 @@ public class HtmlPolicyBuilder {
       AttributePolicy makeGuard(AttributeGuardIntermediates intermediates) {
         return new UrlListAttributePolicy(intermediates.urlAttributePolicy);
       }
+
+      @Override
+      boolean trimsValue() { return true; }
 
     };
     builder.put("ping", urlListGuard);
@@ -916,6 +932,9 @@ public class HtmlPolicyBuilder {
                 intermediates.styleUrlPolicy,
                 intermediates.urlAttributePolicy));
       }
+
+      @Override
+      boolean trimsValue() { return false; }
 
     };
     for (String presentationAttributeName : new String[] {
@@ -936,6 +955,25 @@ public class HtmlPolicyBuilder {
             AttributePolicy.Util.join(
                 intermediates.styleUrlPolicy,
                 intermediates.urlAttributePolicy)));
+  }
+
+  /**
+   * Trims a value as the URL guards do, ahead of the custom policies.
+   * There is one instance, and it is not a {@code JoinableAttributePolicy},
+   * so that joining policies keeps it ahead of all of them and applies it
+   * once.
+   */
+  private static final AttributePolicy TRIM_HTML_SPACES =
+      (elementName, attributeName, value) -> Strings.stripHtmlSpaces(value);
+
+  /** Puts the trimming that a custom policy relies on ahead of it. */
+  private static AttributePolicy trimmingFor(
+      AttributeGuardMaker guardMaker, AttributePolicy customPolicy) {
+    // Without a custom policy, only the guard looks at the value.
+    return guardMaker.trimsValue()
+        && !AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(customPolicy)
+        ? AttributePolicy.Util.join(TRIM_HTML_SPACES, customPolicy)
+        : customPolicy;
   }
 
   /**
@@ -1101,7 +1139,8 @@ public class HtmlPolicyBuilder {
         AttributeGuardMaker guardMaker = guardMakerFor(e.getKey());
         if (guardMaker != null) {
           e.setValue(AttributePolicy.Util.join(
-              guardMaker.makeGuard(intermediates), e.getValue()));
+              guardMaker.makeGuard(intermediates),
+              trimmingFor(guardMaker, e.getValue())));
         }
       }
       // Implement guards not implemented on global policies in the per-element
@@ -1109,10 +1148,15 @@ public class HtmlPolicyBuilder {
       for (Map<String, AttributePolicy> policies : attrPolicies.values()) {
         for (Map.Entry<String, AttributePolicy> e : policies.entrySet()) {
           String attributeName = e.getKey();
+          AttributeGuardMaker guardMaker = guardMakerFor(attributeName);
+          if (guardMaker != null) {
+            // Needed even when a global policy brings the guard: the policy
+            // for the element runs before the global one.
+            e.setValue(trimmingFor(guardMaker, e.getValue()));
+          }
           if (globalAttrPolicies.containsKey(attributeName)) {
             continue;
           }
-          AttributeGuardMaker guardMaker = guardMakerFor(attributeName);
           if (guardMaker != null) {
             e.setValue(AttributePolicy.Util.join(
                 guardMaker.makeGuard(intermediates), e.getValue()));
@@ -1219,18 +1263,25 @@ public class HtmlPolicyBuilder {
      * On a URL attribute such as {@code href} or {@code src}, the protocol
      * guard built from {@link HtmlPolicyBuilder#allowUrlProtocols} runs after
      * the policies given here and vets what they produce.  The first policy
-     * therefore sees the value as written, after entity decoding but before
-     * the guard trims surrounding whitespace and percent-encodes parentheses
-     * and control characters, so a pattern should match the value as
-     * written; one that expects the normalized form rejects the raw one,
-     * which fails closed.  The policies also run before the guard has
-     * rejected anything, so a policy can be handed
-     * {@code javascript:alert(1)} even though the builder allowed no such
-     * protocol.  That is harmless for a policy that only accepts or rejects,
-     * since the guard still rejects the value afterwards, but a policy that
-     * rewrites one URL into another, such as a redirector or proxy that
-     * returns {@code "https://example.com/go?u=" + value}, would hand the
-     * guard an {@code https:} URL that carries the unvetted one to the
+     * sees the value after entity decoding and without the HTML whitespace
+     * around it, but before the guard percent-encodes parentheses and control
+     * characters, so a pattern should match them as written; one that expects
+     * the encoded form rejects the raw one, which fails closed.  A later
+     * policy sees what the one before it returned, which is not trimmed
+     * again.
+     * <p>
+     * In an attribute that holds a list of URLs, such as {@code srcset} or
+     * {@code ping}, the first policy sees the whole list, trimmed at its two
+     * ends, and the guard later drops the URLs it rejects.  A check on how the value
+     * starts therefore does not cover the list; split it and check each URL.
+     * <p>
+     * The policies also run before the guard has rejected anything, so a
+     * policy can be handed {@code javascript:alert(1)} even though the builder
+     * allowed no such protocol.  That is harmless for a policy that only
+     * accepts or rejects, since the guard still rejects the value afterwards,
+     * but a policy that rewrites one URL into another, such as a redirector or
+     * proxy that returns {@code "https://example.com/go?u=" + value}, would
+     * hand the guard an {@code https:} URL that carries the unvetted one to the
      * redirector.  Such a policy should vet the protocol itself first, for
      * example by putting a {@link FilterUrlByProtocolAttributePolicy} ahead
      * of it:
@@ -1555,6 +1606,13 @@ public class HtmlPolicyBuilder {
  */
 abstract class AttributeGuardMaker {
   abstract AttributePolicy makeGuard(AttributeGuardIntermediates intermediates);
+
+  /**
+   * True if the guard drops HTML whitespace around the value, so that the
+   * custom attribute policies, which run before it, have to see the value
+   * without that whitespace to judge what reaches the output.
+   */
+  abstract boolean trimsValue();
 }
 
 /**
