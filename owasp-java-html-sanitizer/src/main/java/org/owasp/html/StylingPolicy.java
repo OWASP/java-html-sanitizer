@@ -109,10 +109,24 @@ final class StylingPolicy extends PolicyGuard
 
   final CssSchema cssSchema;
   final Function<String, String> urlRewriter;
+  private final boolean installedByBuilder;
 
+  /** A policy that an application attaches with {@code matching}. */
   StylingPolicy(CssSchema cssSchema, Function<String, String> urlRewriter) {
+    this(cssSchema, urlRewriter, false);
+  }
+
+  StylingPolicy(
+      CssSchema cssSchema, Function<String, String> urlRewriter,
+      boolean installedByBuilder) {
     this.cssSchema = cssSchema;
     this.urlRewriter = urlRewriter;
+    this.installedByBuilder = installedByBuilder;
+  }
+
+  @Override
+  boolean isInstalledByBuilder() {
+    return installedByBuilder;
   }
 
   public @Nullable String apply(
@@ -391,6 +405,8 @@ final class StylingPolicy extends PolicyGuard
     public JoinableAttributePolicy join(
         Iterable<? extends JoinableAttributePolicy> toJoin) {
       CssSchema cssSchema = null;
+      // The guards are joined apart from the custom policies.
+      boolean installedByBuilder = false;
       List<AttributePolicy> urlPolicies = new ArrayList<>();
       for (JoinableAttributePolicy p : toJoin) {
         StylingPolicy sp = (StylingPolicy) p;
@@ -400,6 +416,7 @@ final class StylingPolicy extends PolicyGuard
         // properties that neither a nor b allowed on its own.
         cssSchema = cssSchema == null
             ? sp.cssSchema : CssSchema.intersection(cssSchema, sp.cssSchema);
+        installedByBuilder |= sp.installedByBuilder;
         urlPolicies.add(UrlPolicyRewriter.toAttributePolicy(sp.urlRewriter));
       }
       // The rewriters are joined as attribute policies rather than composed
@@ -411,7 +428,8 @@ final class StylingPolicy extends PolicyGuard
           cssSchema,
           new UrlPolicyRewriter(
               AttributePolicy.Util.join(
-                  urlPolicies.toArray(new AttributePolicy[0]))));
+                  urlPolicies.toArray(new AttributePolicy[0]))),
+          installedByBuilder);
     }
   }
 

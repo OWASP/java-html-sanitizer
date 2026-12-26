@@ -11,8 +11,9 @@ import java.util.Set;
 
 /**
  * Something that can request special joining.
- * Groups policies by join strategy (using equals and hashCode), separately
- * for custom policies and built-in guards.
+ * If two or more things have the same (per equals/hashCode) joinStrategy
+ * then {@link JoinHelper} joins them according to that strategy, with
+ * built-in guards kept apart from custom policies.
  */
 interface Joinable<T> {
   Joinable.JoinStrategy<T> getJoinStrategy();
@@ -77,7 +78,7 @@ interface Joinable<T> {
         SJ sj = specialJoinableType.cast(x);
 
         Map<JoinStrategy<SJ>, Set<SJ>> groups;
-        if (sj instanceof PolicyGuard) {
+        if (PolicyGuard.mustRunLast(sj)) {
           if (guards == null) { guards = new LinkedHashMap<>(); }
           groups = guards;
         } else {
@@ -86,8 +87,9 @@ interface Joinable<T> {
         }
         groups.computeIfAbsent(sj.getJoinStrategy(), k -> new LinkedHashSet<>())
             .add(sj);
-      } else if (x instanceof PolicyGuard) {
-        // Keep each factory's check when there is no special join strategy.
+      } else if (PolicyGuard.mustRunLast(x)) {
+        // A guard with no join strategy.  Hold it back so that it runs after
+        // the custom policies.
         if (plainGuards == null) { plainGuards = new LinkedHashSet<>(); }
         plainGuards.add(x);
       } else {

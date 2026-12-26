@@ -66,12 +66,12 @@ import org.owasp.html.Joinable.JoinHelper;
     private Util() { /* uninstantiable */ }
 
     /**
-     * Given zero or more element policies, returns an element policy equivalent
-     * to applying them in order failing early if any of them fails.
+     * Given zero or more element policies, returns an element policy that
+     * applies them all, failing early if any of them fails.
      * <p>
-     * Joinable policies run after ordinary policies, grouped by join
-     * strategy in order of first occurrence.  Built-in guards are grouped
-     * separately and run last.
+     * Ordinary policies run first, in the order given.  Joinable ones follow,
+     * grouped by join strategy in order of first occurrence.  The guard that
+     * {@link HtmlPolicyBuilder} installs on links runs last.
      */
     public static final ElementPolicy join(ElementPolicy... policies) {
       PolicyJoiner joiner = new PolicyJoiner();

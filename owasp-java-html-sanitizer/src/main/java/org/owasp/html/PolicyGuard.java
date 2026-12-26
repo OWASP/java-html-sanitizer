@@ -3,9 +3,22 @@
 package org.owasp.html;
 
 /**
- * A built-in check that must see the result of all custom policies.
- * Only classes in this package can extend it.  The public joinable policy
- * interfaces alone must never give a policy that privilege.
+ * A check that a builder installs, which must see the result of all custom
+ * policies.  Only classes in this package can extend this one, so
+ * implementing a public joinable interface is not enough to run last.
  */
 abstract class PolicyGuard {
+  /**
+   * False if an application supplied this policy itself, in which case it
+   * runs with the other custom policies.
+   */
+  boolean isInstalledByBuilder() {
+    return true;
+  }
+
+  /** True if {@code policy} has to run after all custom policies. */
+  static boolean mustRunLast(Object policy) {
+    return policy instanceof PolicyGuard
+        && ((PolicyGuard) policy).isInstalledByBuilder();
+  }
 }

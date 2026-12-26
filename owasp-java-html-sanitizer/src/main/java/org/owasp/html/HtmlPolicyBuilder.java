@@ -952,7 +952,8 @@ public class HtmlPolicyBuilder {
         new StylingPolicy.UrlPolicyRewriter(
             AttributePolicy.Util.join(
                 intermediates.styleUrlPolicy,
-                intermediates.urlAttributePolicy)));
+                intermediates.urlAttributePolicy)),
+        true);
   }
 
   /**
@@ -1317,13 +1318,14 @@ public class HtmlPolicyBuilder {
      * Multiple calls to {@code matching} are combined so that the policies
      * receive the value in order, each seeing the value after any
      * transformation by a previous policy.  A
-     * {@link AttributePolicy.JoinableAttributePolicy} runs after the ordinary
-     * ones; see {@link AttributePolicy.Util#join}.
+     * {@link AttributePolicy.JoinableAttributePolicy}, such as one from
+     * {@link CssSchema#toAttributePolicy()}, runs after the ordinary ones;
+     * see {@link AttributePolicy.Util#join}.
      * <p>
      * On a URL attribute such as {@code href} or {@code src}, the protocol
      * guard built from {@link HtmlPolicyBuilder#allowUrlProtocols} runs after
      * the policies given here and vets what they produce.  The first policy
-     * sees the value after entity decoding and without the HTML whitespace
+     * to run sees the value after entity decoding and without the HTML whitespace
      * around it, but before the guard percent-encodes parentheses and control
      * characters, so a pattern should match them as written; one that expects
      * the encoded form rejects the raw one, which fails closed.  A later
