@@ -98,9 +98,10 @@ receives fixes.
    in the JAR. Copy the current version from
    [examples](examples/README.md) into your own source and adapt it.
 3. **Combined policies can allow more URLs.** Since `20260921.1`, when you
-   combine factories with `PolicyFactory.and`, one that neither allows a URL
-   protocol nor calls `allowOnlyRelativeUrls()` no longer blocks the absolute
-   URLs that the other allows.
+   combine factories with `PolicyFactory.and`, the default URL check of one
+   that neither allows a URL protocol nor calls `allowOnlyRelativeUrls()` no
+   longer blocks the absolute URLs that the other allows. Its `matching(...)`
+   policies still apply.
    `Sanitizers.LINKS.and(yours)` can now keep links that `20240325.1`
    dropped. If a factory must keep URLs relative, call
    `allowOnlyRelativeUrls()` on its builder.
@@ -125,7 +126,7 @@ receives fixes.
    * Text in dropped elements such as `noscript` and `object` stays hidden
      even when it is in a nested element that is also dropped, and
      `disallowTextIn` also applies to elements that a policy drops or renames.
-     A nested element that the policy keeps still shows its own text.
+     A nested element that the policy keeps can still show its own text.
    * An `HtmlChangeListener` can receive different reports. For example,
      an element that a policy renames is no longer reported as discarded.
 
