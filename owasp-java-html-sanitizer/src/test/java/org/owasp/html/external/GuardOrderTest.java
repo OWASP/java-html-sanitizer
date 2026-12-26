@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: Apache-2.0 OR BSD-2-Clause
+
+package org.owasp.html.external;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.UnaryOperator;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.owasp.html.AttributePolicy;
+import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
+import org.owasp.html.CssSchema;
+import org.owasp.html.ElementPolicy.JoinableElementPolicy;
+import org.owasp.html.HtmlPolicyBuilder;
+import org.owasp.html.PolicyFactory;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.owasp.html.AttributePolicy.IDENTITY_ATTRIBUTE_POLICY;
+
+/** Exercises the joinable interfaces as an application outside the package. */
+class GuardOrderTest {
+  private interface Strategy
+      extends JoinableAttributePolicy.JoinStrategy<JoinableAttributePolicy> {}
+
+  private static final Strategy FIRST =
+      policies -> policies.iterator().next();
+
+  private static final class Rewrite implements JoinableAttributePolicy {
+    private final UnaryOperator<String> rewrite;
+    private final Strategy strategy;
+
+    Rewrite(UnaryOperator<String> rewrite, Strategy strategy) {
+      this.rewrite = rewrite;
+      this.strategy = strategy;
+    }
+
+    Rewrite(String value) {
+      this(ignored -> value, FIRST);
+    }
+
+    public String apply(String element, String attribute, String value) {
+      return rewrite.apply(value);
+    }
+
+    public Strategy getJoinStrategy() {
+      return strategy;
+    }
+  }
+
+  private static HtmlPolicyBuilder builder(String... elements) {
+    return new HtmlPolicyBuilder()
+        .allowElements(elements).allowWithoutAttributes(elements)
+        .allowAttributes("class").globally()
+        .allowStyling().allowUrlsInStyles(IDENTITY_ATTRIBUTE_POLICY)
+        .allowUrlProtocols("https");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "a,    href,          /ok,          javascript:alert(1)",
+      "img,  src,           /ok,          javascript:alert(1)",
+      "a,    xlink:href,    /ok,          javascript:alert(1)",
+      "a,    ping,          /ok,          javascript:alert(1)",
+      "a,    attributionsrc,/ok,          javascript:alert(1)",
+      "img,  srcset,        /ok 2x,       javascript:alert(1) 2x",
+      "link, imagesrcset,   /ok 2x,       javascript:alert(1) 2x",
+      "path, fill,          red,          url(javascript:alert(1))",
+      "path, clip-path,     none,         url(javascript:alert(1))",
+      "a,    style,         color:red,    position:fixed",
+      "set,  attributeName, class,        href",
+  })
+  void guardsCheckRewrittenValues(
+      String element, String name, String original, String replacement) {
+    String end = "img".equals(element) || "link".equals(element)
+        ? " />" : "></" + element + ">";
+    String input = "<" + element + " " + name + "=\"" + original + "\"" + end;
+    String dropped = "<" + element + end;
+    PolicyFactory base = builder(element)
+        .allowAttributes(name).onElements(element).toFactory();
+    // In particular, class must be an allowed animation target to begin with.
+    assertEquals(input, base.sanitize(input));
+
+    AttributePolicy plain = (e, a, v) -> replacement;
+    for (AttributePolicy policy : Arrays.asList(plain, new Rewrite(replacement))) {
+      PolicyFactory local = builder(element)
+          .allowAttributes(name).matching(policy).onElements(element).toFactory();
+      PolicyFactory global = builder(element)
+          .allowAttributes(name).matching(policy).globally().toFactory();
+      PolicyFactory both = builder(element)
+          .allowAttributes(name).matching(policy).onElements(element)
+          .allowAttributes(name).globally().toFactory();
+      PolicyFactory globalOnly = builder()
+          .allowAttributes(name).matching(policy).globally().toFactory();
+      assertAll(
+          () -> assertEquals(dropped, local.sanitize(input), "element"),
+          () -> assertEquals(dropped, global.sanitize(input), "global"),
+          () -> assertEquals(dropped, both.sanitize(input), "both"),
+          () -> assertEquals(dropped, base.and(local).sanitize(input)),
+          () -> assertEquals(dropped, local.and(base).sanitize(input)),
+          () -> assertEquals(dropped, base.and(global).sanitize(input)),
+          () -> assertEquals(dropped, global.and(base).sanitize(input)),
+          () -> assertEquals(dropped, base.and(globalOnly).sanitize(input)),
+          () -> assertEquals(dropped, globalOnly.and(base).sanitize(input)),
+          () -> assertEquals(dropped, base.and(global).and(local).sanitize(input)),
+          () -> assertEquals(dropped, base.and(global.and(local)).sanitize(input)));
+    }
+  }
+
+  @Test
+  void aPlainRewriteCannotRetargetAnAnimationToHref() {
+    PolicyFactory factory = builder("svg", "a", "set")
+        .allowAttributes("href").onElements("a")
+        .allowAttributes("to").onElements("set")
+        .allowAttributes("attributeName").matching((e, n, v) ->
+            "class".equals(v) ? "href" : v).onElements("set").toFactory();
+    assertEquals(
+        "<svg><a href=\"/ok\"><set to=\"javascript:alert(1)\"></set></a></svg>",
+        factory.sanitize("<svg><a href='/ok'><set attributeName='class'"
+            + " to='javascript:alert(1)'></set></a></svg>"));
+  }
+
+  @Test
+  void bothFactoriesMustAllowTheRewrittenAnimationTarget() {
+    PolicyFactory a = builder("svg", "set")
+        .allowAttributes("width").globally()
+        .allowAttributes("attributeName").matching((e, n, v) ->
+            "href".equals(v) ? "class" : v).onElements("set").toFactory();
+    PolicyFactory b = builder("svg", "set")
+        .allowAttributes("height").globally()
+        .allowAttributes("attributeName").onElements("set").toFactory();
+    String input = "<svg><set attributeName='href'></set>"
+        + "<set attributeName='width'></set><set attributeName='height'></set></svg>";
+    String expected = "<svg><set attributeName=\"class\"></set>"
+        + "<set></set><set></set></svg>";
+    assertEquals(expected, a.and(b).sanitize(input));
+    assertEquals(expected, b.and(a).sanitize(input));
+  }
+
+  @Test
+  void protocolGuardChecksRewritesInsideCss() {
+    PolicyFactory base = builder("path")
+        .allowAttributes("fill").onElements("path").toFactory();
+    PolicyFactory rewrite = builder("path")
+        .allowAttributes("fill").onElements("path")
+        .allowUrlsInStyles(new Rewrite("javascript:alert(1)")).toFactory();
+    String input = "<path fill='url(/ok)' style='background-image:url(/ok)'></path>";
+    for (PolicyFactory f : Arrays.asList(
+        rewrite, base.and(rewrite), rewrite.and(base),
+        base.and(rewrite).and(base), base.and(rewrite.and(base)))) {
+      assertEquals("<path></path>", f.sanitize(input));
+    }
+  }
+
+  @Test
+  void linkGuardSeesTargetAddedByJoinableElementPolicy() {
+    JoinableElementPolicy addTarget = new JoinableElementPolicy() {
+      public String apply(String name, List<String> attrs) {
+        attrs.add("target");
+        attrs.add("w");
+        return name;
+      }
+
+      public JoinStrategy<JoinableElementPolicy> getJoinStrategy() {
+        return policies -> policies.iterator().next();
+      }
+    };
+    PolicyFactory links = builder("a").allowAttributes("href").onElements("a")
+        .toFactory();
+    PolicyFactory targets = new HtmlPolicyBuilder().allowElements(addTarget, "a")
+        .toFactory();
+    PolicyFactory both = builder("a").allowElements(addTarget, "a")
+        .allowAttributes("href").onElements("a").toFactory();
+    for (PolicyFactory f : Arrays.asList(
+        both, links.and(targets), targets.and(links),
+        links.and(targets).and(links), links.and(targets.and(links)))) {
+      assertEquals("<a href=\"/ok\" target=\"w\" rel=\"noopener noreferrer\">x</a>",
+          f.sanitize("<a href='/ok'>x</a>"));
+    }
+  }
+
+  @Test
+  void customStrategiesStayInOrderAndJoinAfterTrimming() {
+    Strategy combine = new Strategy() {
+      public JoinableAttributePolicy join(
+          Iterable<? extends JoinableAttributePolicy> policies) {
+        StringBuilder suffix = new StringBuilder();
+        for (JoinableAttributePolicy p : policies) {
+          assertTrue(p instanceof Rewrite);
+          suffix.append(p.apply("a", "href", ""));
+        }
+        return new Rewrite(v -> v + suffix, this);
+      }
+    };
+    PolicyFactory f = builder("a").allowAttributes("href")
+        .matching(new Rewrite(v -> "https://example.org" + v, FIRST))
+        .matching(new Rewrite("ignored"))
+        .matching(new Rewrite(v -> "a", combine))
+        .matching(new Rewrite(v -> "(b)", combine))
+        .matching((e, n, v) -> {
+          assertEquals("/ok", v);
+          return v + "/";
+        }).onElements("a").toFactory();
+    assertEquals("<a href=\"https://example.org/ok/a%28b%29\"></a>",
+        f.sanitize("<a href=' /ok '></a>"));
+  }
+
+  @Test
+  void joiningGuardsStillIntersectsAllowlistsAndLetsTheDefaultYield() {
+    PolicyFactory web = builder("a").allowUrlProtocols("http")
+        .allowAttributes("href").onElements("a").toFactory();
+    PolicyFactory secure = builder("a").allowUrlProtocols("mailto")
+        .allowAttributes("href").onElements("a").toFactory();
+    PolicyFactory defaults = new HtmlPolicyBuilder().allowElements("a")
+        .allowWithoutAttributes("a").allowAttributes("href")
+        .matching(new Rewrite(v -> v.substring(1), FIRST)).onElements("a")
+        .toFactory();
+    String input = "<a href='/http://example.org/'></a>"
+        + "<a href='/https://example.org/'></a><a href='/mailto:a@b'></a>";
+    for (PolicyFactory f : Arrays.asList(
+        web.and(defaults).and(secure), web.and(defaults.and(secure)),
+        secure.and(web).and(defaults), defaults.and(secure.and(web)))) {
+      assertEquals("<a></a><a href=\"https://example.org/\"></a><a></a>",
+          f.sanitize(input));
+    }
+  }
+
+  @Test
+  void aCustomStrategyCannotJoinWithAGuardEvenIfItClaimsEquality() {
+    JoinableAttributePolicy style =
+        (JoinableAttributePolicy) CssSchema.DEFAULT.toAttributePolicy();
+    Strategy collision = new Strategy() {
+      public int hashCode() { return style.getJoinStrategy().hashCode(); }
+
+      public boolean equals(Object o) { return true; }
+
+      public JoinableAttributePolicy join(
+          Iterable<? extends JoinableAttributePolicy> policies) {
+        throw new AssertionError("Only one custom policy");
+      }
+    };
+    AttributePolicy rewrite = new Rewrite(v -> "position:fixed", collision);
+    for (AttributePolicy policy : Arrays.asList(
+        AttributePolicy.Util.join(style, rewrite),
+        AttributePolicy.Util.join(rewrite, style))) {
+      assertNull(policy.apply("a", "style", "color:red"));
+    }
+  }
+}
