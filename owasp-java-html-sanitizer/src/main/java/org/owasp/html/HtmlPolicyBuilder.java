@@ -128,6 +128,8 @@ import static org.owasp.shim.Java8Shim.j8;
  *     allows instead of rolling back overly permissive defaults.
  *   <li>The order of allows and disallows does not matter.
  *     Disallows trump allows whether they occur before or after them.
+ *     The exceptions are URL protocols, text in an element, and elements
+ *     without attributes: there the last call for a name wins.
  *     The only method that needs to be called in a particular place is
  *     {@link HtmlPolicyBuilder#build}.
  *     Allows or disallows after {@code build} is called have no
@@ -466,7 +468,7 @@ public class HtmlPolicyBuilder {
    *
    * // This: keep the values that are not bad.
    * .allowAttributes("src")
-   *     .matching(v -&gt; BAD_URL.matcher(v).find() ? null : v)
+   *     .matching(v -&gt; !BAD_URL.matcher(v).find())
    *     .onElements("img")
    * </pre>
    * A factory built the second way can also narrow a more permissive one
@@ -967,6 +969,12 @@ public class HtmlPolicyBuilder {
         true);
   }
 
+  /** Whether the attribute holds a URL, or a list of them, by itself. */
+  static boolean isUrlAttribute(String attributeName) {
+    AttributeGuardMaker guard = guardMakerFor(attributeName);
+    return guard != null && guard.trimsValue();
+  }
+
   /**
    * Trims a value as the URL guards do, ahead of the custom policies.
    * There is one instance, and it is not a {@code JoinableAttributePolicy},
@@ -1355,7 +1363,8 @@ public class HtmlPolicyBuilder {
      * transformation by a previous policy.  A
      * {@link AttributePolicy.JoinableAttributePolicy}, such as one from
      * {@link CssSchema#toAttributePolicy()}, runs after the ordinary ones;
-     * see {@link AttributePolicy.Util#join}.
+     * see {@link AttributePolicy.Util#join}.  A policy that equals an earlier
+     * one runs only once, in the place of the first.
      * <p>
      * On a URL attribute such as {@code href} or {@code src}, the protocol
      * guard built from {@link HtmlPolicyBuilder#allowUrlProtocols} runs after
@@ -1580,8 +1589,8 @@ public class HtmlPolicyBuilder {
 
     /**
      * Adds this guard to a policy, by narrowing the guard that ends it if it
-     * has one.  Joining the policy again instead would hand an application's join strategy what it returned the
-     * first time.
+     * has one.  Joining the policy again instead would hand an application's
+     * join strategy what it returned the first time.
      */
     AttributePolicy addTo(AttributePolicy policy) {
       if (policy instanceof JoinedAttributePolicy) {

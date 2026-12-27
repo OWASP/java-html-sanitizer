@@ -74,6 +74,11 @@ final class PresentationAttributePolicy extends PolicyGuard
 
   public @Nullable String apply(
       String elementName, String attributeName, String value) {
+    if (!Encoding.stripBannedCodeunits(value).equals(value)) {
+      // A custom policy returned a character that the renderer drops.  Without
+      // it the text around it can join up into a url( that is not seen here.
+      return null;
+    }
     CssTokens tokens = CssTokens.lex(value);
     StringBuilder sb = new StringBuilder(tokens.normalizedCss.length());
     boolean afterUrl = false;

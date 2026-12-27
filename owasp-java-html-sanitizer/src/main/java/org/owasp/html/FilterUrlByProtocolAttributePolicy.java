@@ -195,7 +195,7 @@ public class FilterUrlByProtocolAttributePolicy implements AttributePolicy {
     return sb.append(s, pos, n).toString();
   }
 
-  private static String percentEncodeUtf8(int codepoint) {
+  static String percentEncodeUtf8(int codepoint) {
     byte[] bytes = new String(Character.toChars(codepoint))
         .getBytes(StandardCharsets.UTF_8);
     StringBuilder sb = new StringBuilder(bytes.length * 3);

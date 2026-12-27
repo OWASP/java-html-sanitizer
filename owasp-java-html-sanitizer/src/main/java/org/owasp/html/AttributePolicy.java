@@ -67,7 +67,8 @@ import org.owasp.html.Joinable.JoinHelper;
      * <p>
      * Ordinary policies run first, in the order given.  Joinable ones follow,
      * grouped by join strategy in order of first occurrence.  The guards that
-     * {@link HtmlPolicyBuilder} installs run last.
+     * {@link HtmlPolicyBuilder} installs run last.  An ordinary policy that
+     * equals an earlier one runs only once, in the place of the first.
      */
     @CheckReturnValue
     public static final AttributePolicy join(AttributePolicy... policies) {

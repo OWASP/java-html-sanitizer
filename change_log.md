@@ -52,6 +52,26 @@ Most recent at top.
       `position:!important`, no longer keeps the name of a CSS property that
       the policy does not allow.  `color:!important red`, which browsers
       ignore, is now `color:red`.
+    * SVG `image` is now dropped inside an HTML `select`.  Browsers that
+      follow the older parsing rules for `select` could turn one there into
+      an HTML `img`, which the policy may not allow.
+    * A custom element policy that renames an element to `style`, `script` or
+      another element that browsers read as raw text no longer keeps its text
+      inside `svg` or `math`, unless the policy calls `allowTextIn` for the
+      new name.  That was already the rule elsewhere.
+    * Control characters and other characters that the output leaves out are
+      now removed before an attribute policy sees the value, when a
+      preprocessor or other code passes them.  Parsed HTML never held them.
+      URL attributes such as `href` still percent-encode them.  An SVG
+      attribute that takes a CSS URL, such as `fill`, is dropped if a custom
+      policy returns one.
+    * A URL that the function given to `CssSchema.toAttributePolicy` returns
+      has such characters percent-encoded now, so that it cannot become
+      another URL when they are left out.  The function is no longer called
+      with the empty string, as its Javadoc says.
+    * Docs: the preprocessor example in the README took time quadratic in the
+      number of attributes of a tag.  If you copied it, replace `attrs.get(i)`
+      with an iterator, as the example does now.
     * Docs: the Javadoc of `allowStyling()` said that styled content cannot
       cover anything else on the page.  It can, for example with a very large
       `outline`.  The Javadoc now says so and recommends a block container
