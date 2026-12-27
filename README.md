@@ -268,9 +268,12 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
           return new HtmlStreamEventReceiverWrapper(r) {
             @Override public void openTag(String elementName, List<String> attrs) {
               if ("a".equals(elementName)) {
-                for (int i = 0, n = attrs.size(); i < n; i += 2) {
-                  if ("href".equals(attrs.get(i))) {
-                    String url = attrs.get(i + 1);
+                // Attributes alternate between names and values.  The list may
+                // be a linked list, so use an iterator and not get(i).
+                for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
+                  String name = it.next();
+                  String url = it.next();
+                  if ("href".equals(name)) {
                     String origin;
                     try {
                       URI uri = new URI(url);
