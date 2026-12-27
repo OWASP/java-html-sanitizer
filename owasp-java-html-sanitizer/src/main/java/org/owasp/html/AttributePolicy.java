@@ -28,8 +28,6 @@
 package org.owasp.html;
 
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
 import javax.annotation.CheckReturnValue;
 import javax.annotation.Nullable;
@@ -67,8 +65,28 @@ import org.owasp.html.Joinable.JoinHelper;
      * <p>
      * Ordinary policies run first, in the order given.  Joinable ones follow,
      * grouped by join strategy in order of first occurrence.  The guards that
-     * {@link HtmlPolicyBuilder} installs run last.  An ordinary policy that
-     * equals an earlier one runs only once, in the place of the first.
+     * {@link HtmlPolicyBuilder} installs run last.
+     * <p>
+     * An ordinary policy rewrites only at its first use, even if it is given
+     * again.  Two policies are the same if they are one object or compare
+     * equal.  Two lambda expressions with the same code are usually different
+     * policies, but Java does not guarantee that.  If another policy changes the value between uses, the
+     * sanitizer may call the repeated policy again, possibly several times,
+     * to check the result.  It must have no side effects and must not depend
+     * on how often it runs.
+     * <p>
+     * A recheck can reject the attribute but never rewrites it.  A
+     * {@code RuntimeException} during a recheck counts as a rejection.
+     * If the policy would clean up the value and then accept the cleaned
+     * value unchanged, the recheck rejects the attribute.  To have it clean
+     * up the value again instead, pass an unequal object for the second use.
+     * Two plain {@link FilterUrlByProtocolAttributePolicy} objects with the
+     * same protocols are equal, so wrap one in a lambda.
+     * <p>
+     * If the policy would change or reject even its own result, the recheck
+     * keeps the value as it is.  So do not rely on rechecks of a policy that
+     * needs several passes to clean up a value: an unclean value can get
+     * through.
      */
     @CheckReturnValue
     public static final AttributePolicy join(AttributePolicy... policies) {
@@ -94,18 +112,18 @@ import org.owasp.html.Joinable.JoinHelper;
       }
 
       @Override
-		Optional<List<AttributePolicy>> split(AttributePolicy x) {
-        if (x instanceof JoinedAttributePolicy) {
-          return Optional.of(((JoinedAttributePolicy) x).policies);
-        }
-        return Optional.empty();
+      @Nullable JoinedAttributePolicy split(AttributePolicy x) {
+        return x instanceof JoinedAttributePolicy
+            ? (JoinedAttributePolicy) x : null;
       }
 
       @Override
-      AttributePolicy rejoin(Set<? extends AttributePolicy> xs) {
-        return new JoinedAttributePolicy(xs);
+      AttributePolicy rejoin(
+          List<AttributePolicy> policies, int ordinaryStart, int ordinaryEnd,
+          @Nullable RecheckTable[] tables) {
+        return new JoinedAttributePolicy(
+            policies, ordinaryStart, ordinaryEnd, tables);
       }
-
     }
   }
 

@@ -27,41 +27,87 @@
 
 package org.owasp.html;
 
-import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.Immutable;
 
-
 @Immutable
-final class JoinedAttributePolicy implements AttributePolicy {
-	final List<AttributePolicy> policies;
+final class JoinedAttributePolicy extends JoinedPolicies<AttributePolicy>
+    implements AttributePolicy {
+  // A single initial trim, never a check on what a custom policy returns.
+  static final AttributePolicy TRIM_HTML_SPACES =
+      (elementName, attributeName, value) -> Strings.stripHtmlSpaces(value);
 
-	JoinedAttributePolicy(Collection<? extends AttributePolicy> policies) {
-		this.policies = Collections.unmodifiableList(policies.stream().collect(Collectors.<AttributePolicy>toList()));
+  JoinedAttributePolicy(
+      List<AttributePolicy> policies, int ordinaryStart, int ordinaryEnd,
+      @Nullable RecheckTable[] tables) {
+    super(policies, ordinaryStart, ordinaryEnd, tables);
+  }
+
+  JoinedAttributePolicy(
+      List<AttributePolicy> parts, JoinedAttributePolicy original) {
+    super(parts, original);
   }
 
   public @Nullable String apply(
       String elementName, String attributeName, @Nullable String rawValue) {
     String value = rawValue;
-    for (AttributePolicy p : policies) {
-      if (value == null) { break; }
-      value = p.apply(elementName, attributeName, value);
+    if (!needsRechecks) {
+      for (AttributePolicy p : policies) {
+        if (value == null) { break; }
+        value = p.apply(elementName, attributeName, value);
+      }
+      return value;
+    }
+
+    if (value == null) { return null; }
+    int lastChange = -1;
+    for (int i = 0; i < ordinaryEnd; ++i) {
+      String before = value;
+      value = policies.get(i).apply(elementName, attributeName, before);
+      if (value == null) { return null; }
+      if (!value.equals(before)) {
+        if (!recheck(lastChange, i,
+            p -> accepts(p, elementName, attributeName, before))) {
+          return null;
+        }
+        lastChange = i;
+      }
+    }
+    String result = value;
+    if (!recheck(lastChange, ordinaryEnd,
+        p -> accepts(p, elementName, attributeName, result))) {
+      return null;
+    }
+    for (int i = ordinaryEnd; i < policies.size() && value != null; ++i) {
+      value = policies.get(i).apply(elementName, attributeName, value);
     }
     return value;
   }
 
+  // A change that sticks is a correction. A rewrite such as adding a
+  // prefix would change the value again. Never keep either trial result.
+  private static boolean accepts(
+      AttributePolicy p, String element, String attribute, String v) {
+    try {
+      String w = p.apply(element, attribute, v);
+      return w != null
+          && (w.equals(v) || !w.equals(p.apply(element, attribute, w)));
+    } catch (RuntimeException ex) {
+      return false;
+    }
+  }
+
   @Override
   public boolean equals(Object o) {
-    return o != null && this.getClass() == o.getClass()
-        && policies.equals(((JoinedAttributePolicy) o).policies);
+    if (!(o instanceof JoinedAttributePolicy)) { return false; }
+    JoinedAttributePolicy that = (JoinedAttributePolicy) o;
+    return policies.equals(that.policies) && sameChecks(that);
   }
 
   @Override
   public int hashCode() {
-    return policies.hashCode();
+    return 31 * policies.hashCode() + checksHashCode();
   }
 }

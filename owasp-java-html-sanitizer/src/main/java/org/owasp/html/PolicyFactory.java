@@ -169,6 +169,36 @@ public final class PolicyFactory
    * policies where they overlap on a particular granted attribute or element
    * name.
    * <p>
+   * An ordinary attribute or element policy rewrites only once, even if both
+   * factories have it.  Two policies are the same if they are one object or
+   * compare equal.  Two lambda expressions with the same code are usually
+   * different policies, but Java does not guarantee that.  If the value changes between uses, the sanitizer may
+   * call the repeated policy again, possibly several times, to check the new
+   * value.  It must have no side effects and must not depend on how often it
+   * runs.  See {@link AttributePolicy.Util#join} and
+   * {@link ElementPolicy.Util#join} for when a recheck rejects a value.
+   * <p>
+   * For example, on an element that both factories allow, if both use the
+   * same URL check followed by the same rewrite, using the same objects, the
+   * check applies only to the original URL.  If this factory has both and the
+   * other has only the check, the rewritten URL must pass the check too.
+   * <p>
+   * On such an element, this factory's ordinary policies run before those
+   * that only the other factory has.  So a check that only the other factory
+   * has sees the value after this factory's rewrites, even after a rewrite
+   * that both have.  To check the original value, give this factory the same
+   * check too, before its rewrites.
+   * <p>
+   * Within one factory, ordinary policies set with
+   * {@link HtmlPolicyBuilder.AttributeBuilder#globally()} run after an
+   * element's own ordinary policies, so they can repeat one of its checks.
+   * But if only the other factory allows an element, this factory's global
+   * ones run after the other factory's ordinary policies for it, so the other
+   * factory's checks may miss what they rewrite.  This includes the URLs in
+   * styles that {@link HtmlPolicyBuilder#allowUrlsInStyles} vets.  If this
+   * factory rewrites an attribute globally, check the result in the
+   * same global rule, after the rewrite.
+   * <p>
    * The guard a builder puts on URL attributes when it allowed no protocol
    * is a default rather than a policy, so it yields here to the other
    * factory's protocol allowlist; two allowlists intersect like any other

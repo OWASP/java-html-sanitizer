@@ -2,12 +2,17 @@
 
 package org.owasp.html;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
+
+import javax.annotation.Nullable;
 
 /**
  * Something that can request special joining.
@@ -48,7 +53,11 @@ interface Joinable<T> {
     // strategy must never receive a guard among the policies it joins.
     private Map<JoinStrategy<SJ>, Set<SJ>> custom;
     private Map<JoinStrategy<SJ>, Set<SJ>> guards;
-    private Set<T> uniq = new LinkedHashSet<>();
+    private T trim;
+    /** Ordinary policies by the numbers that RecheckTable uses. */
+    private final Map<T, Integer> ordinary = new LinkedHashMap<>();
+    /** By number, with null or no item for the usual table. */
+    private RecheckTable[] tables;
 
     JoinHelper(
         Class<T> baseType,
@@ -61,15 +70,20 @@ interface Joinable<T> {
       this.identityValue = Objects.requireNonNull(identityValue);
     }
 
-    abstract Optional<? extends Iterable<? extends T>> split(T x);
+    abstract @Nullable JoinedPolicies<T> split(T x);
 
-    abstract T rejoin(Set<? extends T> xs);
+    abstract T rejoin(
+        List<T> policies, int ordinaryStart, int ordinaryEnd,
+        @Nullable RecheckTable[] tables);
 
     void unroll(T x) {
-      Optional<? extends Iterable<? extends T>> splitX = split(x);
-      if (splitX.isPresent()) {
-        for (T part : splitX.get()) {
-          unroll(part);
+      JoinedPolicies<T> right = split(x);
+      if (right != null) {
+        if (right.ordinaryStart != 0) { trim = right.policies.get(0); }
+        merge(right.ordinary(), right);
+        for (T last : right.policies.subList(
+            right.ordinaryEnd, right.policies.size())) {
+          unroll(last);
         }
       } else if (specialJoinableType.isInstance(x)) {
         // We shouldn't implement special joinable for AttributePolicies
@@ -89,8 +103,50 @@ interface Joinable<T> {
       } else if (PolicyGuard.mustRunLast(x)) {
         // It would run among the custom policies.
         throw new IllegalStateException(x.getClass() + " is not joinable");
-      } else {
-        uniq.add(Objects.requireNonNull(x));
+      } else if (x == JoinedAttributePolicy.TRIM_HTML_SPACES) {
+        trim = x;
+      } else if (x != identityValue) {
+        merge(Collections.singletonList(Objects.requireNonNull(x)), null);
+      }
+    }
+
+    /**
+     * Adds an operand, which keeps its own checks.
+     *
+     * @param right the operand, or null if it is a single policy.
+     */
+    private void merge(List<T> parts, @Nullable JoinedPolicies<T> right) {
+      int left = ordinary.size();
+      int[] numbers = new int[parts.size() + 1];
+      int last = 0;
+      for (T p : parts) {
+        Integer known = ordinary.putIfAbsent(p, ordinary.size() + 1);
+        numbers[++last] = known == null ? ordinary.size() : known;
+      }
+      int n = ordinary.size();
+      if (tables != null) {
+        tables = Arrays.copyOf(tables, n + 1);
+        for (int p = 1; p <= left; ++p) {
+          if (tables[p] != null) { tables[p] = tables[p].append(n); }
+        }
+      }
+      // While the operand is what all policies end with, usual tables stay so.
+      boolean atEnd = true;
+      for (int i = last; i > 0; --i) {
+        int p = numbers[i];
+        atEnd &= p == n - last + i;
+        RecheckTable old = tables == null ? null : tables[p];
+        RecheckTable own = right == null ? null : right.table(i);
+        if (atEnd && old == null && own == null) { continue; }
+        if (own == null) { own = RecheckTable.usual(i, last); }
+        own = own.renumber(numbers, n);
+        if (p > left) {
+          own = own.afterAll(left);
+        } else {
+          own = (old == null ? RecheckTable.usual(p, n) : old).and(own);
+        }
+        if (tables == null) { tables = new RecheckTable[n + 1]; }
+        tables[p] = own.isUsual(p) ? null : own;
       }
     }
 
@@ -106,23 +162,34 @@ interface Joinable<T> {
     }
 
     T join() {
-      if (uniq.contains(zeroValue)) {
+      if (ordinary.containsKey(zeroValue)) {
         return zeroValue;
       }
 
-      joinGroups(custom, uniq);
       Set<T> last = new LinkedHashSet<>();
-      joinGroups(guards, last);
-      for (T guard : last) {
-        uniq.remove(guard);  // A custom policy may equal a guard.
-        uniq.add(guard);
+      joinGroups(custom, last);
+      last.removeIf(ordinary::containsKey);
+      Set<T> builtIn = new LinkedHashSet<>();
+      joinGroups(guards, builtIn);
+      for (T guard : builtIn) {
+        last.remove(guard);  // A custom policy may equal a guard.
+        last.add(guard);
       }
-      uniq.remove(identityValue);
+      last.remove(identityValue);
 
-      switch (uniq.size()) {
+      List<T> all = new ArrayList<>();
+      if (trim != null) { all.add(trim); }
+      int ordinaryStart = all.size();
+      all.addAll(ordinary.keySet());
+      int ordinaryEnd = all.size();
+      all.addAll(last);
+      switch (all.size()) {
         case 0:  return identityValue;
-        case 1:  return uniq.iterator().next();
-        default: return rejoin(uniq);
+        case 1:  return all.get(0);
+        default:
+          return rejoin(all, ordinaryStart, ordinaryEnd,
+              tables != null && Arrays.stream(tables).anyMatch(Objects::nonNull)
+                  ? tables : null);
       }
     }
   }
