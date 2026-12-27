@@ -81,6 +81,9 @@ class GuardOrderTest {
       "link, imagesrcset,   /ok 2x,       javascript:alert(1) 2x",
       "path, fill,          red,          url(javascript:alert(1))",
       "path, clip-path,     none,         url(javascript:alert(1))",
+      // The renderer drops U+007F, which leaves a url(.
+      "path, fill,          red,          u\u007frl\u007f(javascript:alert(1))",
+      "path, mask,          none,         u\u007frl\u007f(javascript:alert(1))",
       "a,    style,         color:red,    position:fixed",
       "set,  attributeName, class,        href",
   })

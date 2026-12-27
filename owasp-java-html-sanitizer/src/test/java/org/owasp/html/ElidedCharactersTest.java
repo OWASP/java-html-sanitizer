@@ -29,6 +29,7 @@ package org.owasp.html;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -283,5 +284,46 @@ class ElidedCharactersTest {
     assertEquals(
         "<a href=\"/\" title=\"a\nb\">x</a>",
         LINKS_WITH_TITLES.sanitize("<a href=\"/\" title=\"a\r\nb\">x</a>"));
+  }
+
+  /**
+   * Parsed HTML never holds these characters, but an event caller, such as a
+   * preprocessor, can pass them.
+   */
+  @Test
+  void testPoliciesJudgeEventValuesWithoutDiscouragedCharacters() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("svg", "path")
+        .allowAttributes("fill", "mask", "cursor", "attributeName")
+            .onElements("path")
+        .allowAttributes("class").matching(v -> !v.startsWith("admin"))
+            .onElements("path")
+        .allowOnlyRelativeUrls().toFactory();
+    for (String c : DISCOURAGED) {
+      for (String[] attr : new String[][] {
+          { "fill", "u" + c + "rl" + c + "('https://evil.example/x')" },
+          { "mask", "image-set" + c + "('https://evil.example/x' 1x)" },
+          { "cursor", "url" + c + "('https://evil.example/x'), auto" },
+          { "class", "ad" + c + "min" },
+          { "attributeName", "hr" + c + "ef" },
+      }) {
+        assertEquals("<svg><path></path></svg>", events(policy, attr));
+      }
+      assertEquals("<svg><path fill=\"red\" class=\"user\"></path></svg>",
+          events(policy, "fill", "re" + c + "d", "class", "us" + c + "er"));
+    }
+  }
+
+  private static String events(PolicyFactory policy, String... attrs) {
+    StringBuilder out = new StringBuilder();
+    HtmlSanitizer.Policy p = policy.apply(
+        HtmlStreamRenderer.create(out, Handler.DO_NOTHING));
+    p.openDocument();
+    p.openTag("svg", new ArrayList<>());
+    p.openTag("path", new ArrayList<>(Arrays.asList(attrs)));
+    p.closeTag("path");
+    p.closeTag("svg");
+    p.closeDocument();
+    return out.toString();
   }
 }
