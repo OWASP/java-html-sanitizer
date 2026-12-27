@@ -169,7 +169,8 @@ class HtmlSanitizerTest {
     for (String name : new String[] { "style", "script", "STYLE" }) {
       String lower = Strings.toLowerCase(name);
       HtmlPolicyBuilder b = new HtmlPolicyBuilder()
-          .allowElements("svg", "math", "mi", "desc", "foreignObject", "g", "b")
+          .allowElements("svg", "math", "mi", "desc", "foreignObject", "g", "b",
+              "select")
           .allowElements((n, attrs) -> name, "div", "label");
       PolicyFactory p = b.toFactory();
       PolicyFactory custom = b
@@ -180,20 +181,20 @@ class HtmlSanitizerTest {
           { "<svg><desc>", "</desc></svg>" },
           { "<svg><foreignObject>", "</foreignObject></svg>" },
           { "<svg>", "</svg>" },
+          { "<svg><g>", "</g></svg>" },
+          { "<select><svg>", "</svg></select>" },
       }) {
         for (String input : new String[] {
-            "<label>" + css + "</label>", "<label><b>x{}" + css + "</b></label>",
+            "<label>" + css + "</label>",
+            "<label><b>x{}" + css + "</b></label>",
+            // td, which the policy drops, and one that it keeps.
+            "<label><td>" + css + "</td></label>",
+            "<label><g>" + css + "</g></label>",
         }) {
           for (PolicyFactory f : new PolicyFactory[] { p, custom }) {
             String out = f.sanitize(around[0] + input + around[1]);
             assertTrue(Strings.toLowerCase(out).contains("<" + lower + ">"), out);
-            if ("<svg>".equals(around[0]) && input.contains("<b>")) {
-              // b ends the svg in a browser, so its text is not in the style.
-              assertFalse(parseAsBrowser(out).contains("<" + lower + ">\n    \"x"),
-                  out);
-            } else {
-              assertFalse(out.contains(css), out);
-            }
+            assertFalse(out.contains(css), out);
           }
         }
       }
@@ -204,6 +205,14 @@ class HtmlSanitizerTest {
         .allowElements((n, attrs) -> "style", "label").toFactory();
     assertEquals("<math><mi><style>" + css + "</style></mi></math>",
         allowed.sanitize("<math><mi><label>" + css + "</label></mi></math>"));
+    // A browser may read that style as HTML, where tags are text.
+    PolicyFactory inSelect = new HtmlPolicyBuilder()
+        .allowElements("math", "mi", "select", "svg", "b").allowTextIn("style")
+        .allowElements((n, attrs) -> "style", "label").toFactory();
+    assertEquals("<math><mi><style>x</style></mi></math>",
+        inSelect.sanitize("<math><mi><label><b>x</b></label></mi></math>"));
+    assertEquals("<select><svg><style>x</style></svg></select>",
+        inSelect.sanitize("<select><svg><label><b>x</b></label></svg></select>"));
     // The library's renderer writes these as pre, which holds text.
     for (String name : new String[] { "xmp", "listing", "plaintext" }) {
       PolicyFactory pre = new HtmlPolicyBuilder().allowElements("math", "mi")
