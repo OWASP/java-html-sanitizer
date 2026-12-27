@@ -52,7 +52,8 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
  * This policy applies the given attribute policy to URLs and emits metadata
  * as given, but normalizing spaces.
  */
-final class SrcsetAttributePolicy implements JoinableAttributePolicy {
+final class SrcsetAttributePolicy extends PolicyGuard
+    implements JoinableAttributePolicy {
 
   private final AttributePolicy srcPolicy;
 

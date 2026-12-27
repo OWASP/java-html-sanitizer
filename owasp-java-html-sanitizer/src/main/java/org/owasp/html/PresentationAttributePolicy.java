@@ -32,7 +32,8 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
  * URL in the value is rejected, the whole value is dropped.
  */
 @TCB
-final class PresentationAttributePolicy implements JoinableAttributePolicy {
+final class PresentationAttributePolicy extends PolicyGuard
+    implements JoinableAttributePolicy {
 
   /**
    * The CSS functions a value may call, lower-cased.  None of them takes a
@@ -73,6 +74,11 @@ final class PresentationAttributePolicy implements JoinableAttributePolicy {
 
   public @Nullable String apply(
       String elementName, String attributeName, String value) {
+    if (!Encoding.stripBannedCodeunits(value).equals(value)) {
+      // A custom policy returned a character that the renderer drops.  Without
+      // it the text around it can join up into a url( that is not seen here.
+      return null;
+    }
     CssTokens tokens = CssTokens.lex(value);
     StringBuilder sb = new StringBuilder(tokens.normalizedCss.length());
     boolean afterUrl = false;

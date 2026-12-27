@@ -110,6 +110,118 @@ class HtmlSanitizerTest {
         "<image src=https://attacker.example/xss.js><img src=https://example.com/x>"));
   }
 
+  /**
+   * Browsers that follow the older rules for select, as validator.nu does,
+   * ignore an svg start in a select and end the select at some of the tags
+   * after it, so an image there is an HTML img.
+   */
+  @Test
+  void testImageInSelectIsDropped() throws Exception {
+    String[] names = {
+        "table", "caption", "tbody", "tr", "td", "th", "select", "option",
+        "optgroup", "svg", "math", "g", "desc", "image", "input", "textarea",
+    };
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements(names)
+        .allowElements((name, attrs) -> "select", "div")
+        .allowWithoutAttributes("input")
+        .allowAttributes("src").onElements("image").toFactory();
+    String image = "<image src=/x></image>";
+    for (String select : new String[] { "select", "div" }) {
+      String open = "<" + select + ">";
+      String close = "</" + select + ">";
+      for (String input : new String[] {
+          "<table><caption>" + open + "<svg><tbody>" + image,
+          "<caption>" + open + "<svg><caption>" + image,
+          "<table><tr><td>" + open + "<svg><td>" + image,
+          "<table><tr><td>" + open + "<svg><g><tr>" + image,
+          "<table><tr><td>" + open + "<math><td>" + image,
+          "<table><tr><td>" + open + "<option><svg><th>" + image,
+          open + "<svg><input>" + image,
+          open + "<svg><textarea></textarea>" + image,
+          open + "<svg>" + image + "</svg>" + close,
+      }) {
+        String out = p.sanitize(input);
+        assertTrue(out.contains("<select>"), out);
+        assertFalse(out.contains("<image"), input + " -> " + out);
+        assertFalse(parseAsBrowserWithNamespaces(out).contains("<img"), out);
+      }
+    }
+    // An image that is not in the select stays.
+    String svg = "<svg><image src=\"/x\"></image></svg>";
+    assertEquals("<select><option>a</option></select>" + svg,
+        p.sanitize("<select><option>a</option></select>" + svg));
+    assertEquals(svg + "<select></select>", p.sanitize(svg + "<select></select>"));
+    // A select in svg is an SVG element.
+    assertEquals("<svg><select><image src=\"/x\"></image></select></svg>",
+        p.sanitize("<svg><select>" + image + "</select></svg>"));
+  }
+
+  /**
+   * Text needs allowTextIn on the name an element is renamed to if a browser
+   * reads that name literally, in foreign content too: in an integration
+   * point it is an HTML style, and in svg a browser applies it as well.
+   */
+  @Test
+  void testRenamedToRawTextElementInForeignContentHoldsNoText()
+      throws Exception {
+    String css = "*{color:red}";
+    for (String name : new String[] { "style", "script", "STYLE" }) {
+      String lower = Strings.toLowerCase(name);
+      HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+          .allowElements("svg", "math", "mi", "desc", "foreignObject", "g", "b",
+              "select")
+          .allowElements((n, attrs) -> name, "div", "label");
+      PolicyFactory p = b.toFactory();
+      PolicyFactory custom = b
+          .withPostprocessor(HtmlSanitizerTest::forwardTo).toFactory();
+      for (String[] around : new String[][] {
+          { "", "" },
+          { "<math><mi>", "</mi></math>" },
+          { "<svg><desc>", "</desc></svg>" },
+          { "<svg><foreignObject>", "</foreignObject></svg>" },
+          { "<svg>", "</svg>" },
+          { "<svg><g>", "</g></svg>" },
+          { "<select><svg>", "</svg></select>" },
+      }) {
+        for (String input : new String[] {
+            "<label>" + css + "</label>",
+            "<label><b>x{}" + css + "</b></label>",
+            // td, which the policy drops, and one that it keeps.
+            "<label><td>" + css + "</td></label>",
+            "<label><g>" + css + "</g></label>",
+        }) {
+          for (PolicyFactory f : new PolicyFactory[] { p, custom }) {
+            String out = f.sanitize(around[0] + input + around[1]);
+            assertTrue(Strings.toLowerCase(out).contains("<" + lower + ">"), out);
+            assertFalse(out.contains(css), out);
+          }
+        }
+      }
+    }
+    // With allowTextIn on the name the text stays.
+    PolicyFactory allowed = new HtmlPolicyBuilder()
+        .allowElements("math", "mi").allowTextIn("style")
+        .allowElements((n, attrs) -> "style", "label").toFactory();
+    assertEquals("<math><mi><style>" + css + "</style></mi></math>",
+        allowed.sanitize("<math><mi><label>" + css + "</label></mi></math>"));
+    // A browser may read that style as HTML, where tags are text.
+    PolicyFactory inSelect = new HtmlPolicyBuilder()
+        .allowElements("math", "mi", "select", "svg", "b").allowTextIn("style")
+        .allowElements((n, attrs) -> "style", "label").toFactory();
+    assertEquals("<math><mi><style>x</style></mi></math>",
+        inSelect.sanitize("<math><mi><label><b>x</b></label></mi></math>"));
+    assertEquals("<select><svg><style>x</style></svg></select>",
+        inSelect.sanitize("<select><svg><label><b>x</b></label></svg></select>"));
+    // The library's renderer writes these as pre, which holds text.
+    for (String name : new String[] { "xmp", "listing", "plaintext" }) {
+      PolicyFactory pre = new HtmlPolicyBuilder().allowElements("math", "mi")
+          .allowElements((n, attrs) -> name, "label").toFactory();
+      assertEquals("<math><mi><pre>x</pre></mi></math>",
+          pre.sanitize("<math><mi><label>x</label></mi></math>"));
+    }
+  }
+
   @Test
   void testRealForeignImagesRemainSupported() throws Exception {
     PolicyFactory p = imagePolicyBuilder().toFactory();

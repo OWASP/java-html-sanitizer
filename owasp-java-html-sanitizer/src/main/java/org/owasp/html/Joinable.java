@@ -2,7 +2,6 @@
 
 package org.owasp.html;
 
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -13,7 +12,8 @@ import java.util.Set;
 /**
  * Something that can request special joining.
  * If two or more things have the same (per equals/hashCode) joinStrategy
- * then they will be grouped together for joining according to that strategy.
+ * then {@link JoinHelper} joins them according to that strategy, with
+ * built-in guards kept apart from custom policies.
  */
 interface Joinable<T> {
   Joinable.JoinStrategy<T> getJoinStrategy();
@@ -44,7 +44,10 @@ interface Joinable<T> {
     final Class<SJ> specialJoinableType;
     final T zeroValue;
     final T identityValue;
-    private Map<JoinStrategy<SJ>, Set<SJ>> requireSpecialJoining;
+    // Keep separate maps even when strategies compare equal.  A custom
+    // strategy must never receive a guard among the policies it joins.
+    private Map<JoinStrategy<SJ>, Set<SJ>> custom;
+    private Map<JoinStrategy<SJ>, Set<SJ>> guards;
     private Set<T> uniq = new LinkedHashSet<>();
 
     JoinHelper(
@@ -73,21 +76,33 @@ interface Joinable<T> {
         // without implementing the properly parameterized variant.
         SJ sj = specialJoinableType.cast(x);
 
-        JoinStrategy<SJ> strategy = sj.getJoinStrategy();
-
-        if (requireSpecialJoining == null) {
-          requireSpecialJoining = new LinkedHashMap<>();
+        Map<JoinStrategy<SJ>, Set<SJ>> groups;
+        if (PolicyGuard.mustRunLast(sj)) {
+          if (guards == null) { guards = new LinkedHashMap<>(); }
+          groups = guards;
+        } else {
+          if (custom == null) { custom = new LinkedHashMap<>(); }
+          groups = custom;
         }
-        Set<SJ> toJoinTogether = requireSpecialJoining.get(strategy);
-        if (toJoinTogether == null) {
-          toJoinTogether = new LinkedHashSet<>();
-          requireSpecialJoining.put(strategy, toJoinTogether);
-        }
-
-        toJoinTogether.add(sj);
+        groups.computeIfAbsent(sj.getJoinStrategy(), k -> new LinkedHashSet<>())
+            .add(sj);
+      } else if (PolicyGuard.mustRunLast(x)) {
+        // It would run among the custom policies.
+        throw new IllegalStateException(x.getClass() + " is not joinable");
       } else {
         uniq.add(Objects.requireNonNull(x));
       }
+    }
+
+    private void joinGroups(
+        Map<JoinStrategy<SJ>, Set<SJ>> groups, Set<? super T> results) {
+      if (groups == null) { return; }
+      groups.forEach((strategy, policies) -> {
+        SJ joined = policies.size() == 1
+            ? policies.iterator().next()
+            : strategy.join(policies);
+        results.add(Objects.requireNonNull(baseType.cast(joined)));
+      });
     }
 
     T join() {
@@ -95,26 +110,13 @@ interface Joinable<T> {
         return zeroValue;
       }
 
-      if (requireSpecialJoining != null) {
-        Iterator<Map.Entry<JoinStrategy<SJ>, Set<SJ>>> entryIterator
-            = requireSpecialJoining.entrySet().iterator();
-        while (entryIterator.hasNext()) {
-          Map.Entry<JoinStrategy<SJ>, Set<SJ>> e
-              = entryIterator.next();
-
-          JoinStrategy<SJ> strategy = e.getKey();
-          Set<SJ> toJoin = e.getValue();
-
-          entryIterator.remove();
-
-          SJ joined = toJoin.size() == 1
-              ? toJoin.iterator().next()
-              : strategy.join(toJoin);
-
-          uniq.add(Objects.requireNonNull(baseType.cast(joined)));
-        }
+      joinGroups(custom, uniq);
+      Set<T> last = new LinkedHashSet<>();
+      joinGroups(guards, last);
+      for (T guard : last) {
+        uniq.remove(guard);  // A custom policy may equal a guard.
+        uniq.add(guard);
       }
-
       uniq.remove(identityValue);
 
       switch (uniq.size()) {

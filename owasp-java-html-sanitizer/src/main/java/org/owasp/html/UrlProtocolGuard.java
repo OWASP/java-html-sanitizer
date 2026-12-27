@@ -38,7 +38,8 @@ import static org.owasp.shim.Java8Shim.j8;
  */
 @TCB
 @Immutable
-final class UrlProtocolGuard implements JoinableAttributePolicy {
+final class UrlProtocolGuard extends PolicyGuard
+    implements JoinableAttributePolicy {
 
   private static final Set<String> STANDARD_PROTOCOLS
       = j8().setOf("http", "https", "mailto");

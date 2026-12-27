@@ -268,9 +268,12 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
           return new HtmlStreamEventReceiverWrapper(r) {
             @Override public void openTag(String elementName, List<String> attrs) {
               if ("a".equals(elementName)) {
-                for (int i = 0, n = attrs.size(); i < n; i += 2) {
-                  if ("href".equals(attrs.get(i))) {
-                    String url = attrs.get(i + 1);
+                // Attributes alternate between names and values.  The list may
+                // be a linked list, so use an iterator and not get(i).
+                for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
+                  String name = it.next();
+                  String url = it.next();
+                  if ("href".equals(name)) {
                     String origin;
                     try {
                       URI uri = new URI(url);
@@ -306,6 +309,15 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
 The sanitizer applies the policy to whatever a preprocessor emits. The
 preprocessor itself sees HTML that no policy has checked, so treat what it
 receives as untrusted and use only the final sanitized output.
+
+Run the policy with `PolicyFactory.sanitize`, as in the examples above. In
+`20261226.1` and earlier, `HtmlSanitizer.sanitize` skips the preprocessor of a
+policy from `HtmlPolicyBuilder.build` or `PolicyFactory.apply` unless you also
+pass it as the third argument. Later versions need that argument only if you
+wrap the policy in a `Policy` of your own. When you pass it, pass the same
+object that you gave to `withPreprocessor`, so that later versions do not run
+it twice. If you called `withPreprocessor` more than once, combine the objects
+with `HtmlStreamEventProcessor.Processors.compose(first, second)`.
 
 ## Telemetry
 

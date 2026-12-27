@@ -131,6 +131,7 @@ public final class HtmlChangeReporter<T> {
 
   private static final class InputChannel<T>
       implements HtmlSanitizer.Policy,
+                 HtmlSanitizer.PreprocessedPolicy,
                  TagBalancingHtmlStreamEventReceiver.NestingLimitListener,
                  OpenTagOutputPolicy,
                  PushedOutTablePolicy,
@@ -165,6 +166,13 @@ public final class HtmlChangeReporter<T> {
       this.output = output;
       this.context = context;
       this.listener = listener;
+    }
+
+    /** The policy sits behind this channel, so this passes its own on. */
+    public HtmlStreamEventProcessor preprocessor() {
+      return policy instanceof HtmlSanitizer.PreprocessedPolicy
+          ? ((HtmlSanitizer.PreprocessedPolicy) policy).preprocessor()
+          : HtmlStreamEventProcessor.Processors.IDENTITY;
     }
 
     /**

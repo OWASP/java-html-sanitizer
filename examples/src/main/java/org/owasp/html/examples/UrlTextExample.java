@@ -30,6 +30,7 @@ package org.owasp.html.examples;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -70,9 +71,10 @@ public class UrlTextExample {
         }
         if (urlAttrName != null) {
           // Look for the attribute, and after it for its value.
-          for (int i = 0, n = attribs.size(); i < n; i += 2) {
-            if (urlAttrName.equals(attribs.get(i))) {
-              String url = attribs.get(i+1).trim();
+          for (Iterator<String> it = attribs.iterator(); it.hasNext();) {
+            String name = it.next();
+            String url = it.next().trim();
+            if (urlAttrName.equals(name)) {
               String domain = domainOf(url);
               if (domain != null) {
                 trailingText = " - " + domain;

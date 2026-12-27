@@ -27,7 +27,8 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
  * {@code href}, which its own guard has vetted.
  */
 @TCB
-final class UrlListAttributePolicy implements JoinableAttributePolicy {
+final class UrlListAttributePolicy extends PolicyGuard
+    implements JoinableAttributePolicy {
 
   private final AttributePolicy urlPolicy;
 

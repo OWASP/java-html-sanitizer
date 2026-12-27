@@ -2,6 +2,12 @@
 
 package org.owasp.html;
 
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
 /**
  * Receives the output sink to allow user-code to post-process events.
  *
@@ -67,15 +73,79 @@ public interface HtmlStreamEventProcessor {
         final HtmlStreamEventProcessor g, final HtmlStreamEventProcessor f) {
       if (f == IDENTITY) { return g; }
       if (g == IDENTITY) { return f; }
-      return new HtmlStreamEventProcessor() {
-        public HtmlStreamEventReceiver wrap(HtmlStreamEventReceiver sink) {
-          return g.wrap(f.wrap(sink));
+      return new Composition(g, f);
+    }
+
+    /**
+     * Like {@code compose(g, f)}, but leaves out of f each processor that is
+     * also a part of g, so that adding f does not run it again.
+     */
+    static HtmlStreamEventProcessor composeWithoutRepeats(
+        HtmlStreamEventProcessor g, HtmlStreamEventProcessor f) {
+      if (g == IDENTITY) { return f; }
+      if (f == IDENTITY) { return g; }
+      Set<HtmlStreamEventProcessor> partsOfG = partsOf(g);
+      return sink -> g.wrap(wrapInParts(f, partsOfG, sink));
+    }
+
+    // The walks below use a stack of their own, since a builder can have any
+    // number of processors.
+
+    /** The processors that p composes, and the compositions themselves. */
+    private static Set<HtmlStreamEventProcessor> partsOf(
+        HtmlStreamEventProcessor p) {
+      Set<HtmlStreamEventProcessor> parts =
+          Collections.newSetFromMap(new IdentityHashMap<>());
+      Deque<HtmlStreamEventProcessor> todo = new ArrayDeque<>();
+      todo.push(p);
+      while (!todo.isEmpty()) {
+        HtmlStreamEventProcessor next = todo.pop();
+        if (parts.add(next) && next instanceof Composition) {
+          todo.push(((Composition) next).f);
+          todo.push(((Composition) next).g);
         }
-        @Override
-        public String toString() {
-          return "(" + g + " \u2218 " + f + ")";
+      }
+      return parts;
+    }
+
+    /** Wraps sink in the processors that p composes, except those in skip. */
+    private static HtmlStreamEventReceiver wrapInParts(
+        HtmlStreamEventProcessor p, Set<HtmlStreamEventProcessor> skip,
+        HtmlStreamEventReceiver sink) {
+      HtmlStreamEventReceiver wrapped = sink;
+      Deque<HtmlStreamEventProcessor> todo = new ArrayDeque<>();
+      todo.push(p);
+      while (!todo.isEmpty()) {
+        HtmlStreamEventProcessor next = todo.pop();
+        if (skip.contains(next)) { continue; }
+        if (next instanceof Composition) {
+          // The last to run is the first to wrap the sink.
+          todo.push(((Composition) next).g);
+          todo.push(((Composition) next).f);
+        } else {
+          wrapped = next.wrap(wrapped);
         }
-      };
+      }
+      return wrapped;
+    }
+
+    private static final class Composition implements HtmlStreamEventProcessor {
+      final HtmlStreamEventProcessor g;
+      final HtmlStreamEventProcessor f;
+
+      Composition(HtmlStreamEventProcessor g, HtmlStreamEventProcessor f) {
+        this.g = g;
+        this.f = f;
+      }
+
+      public HtmlStreamEventReceiver wrap(HtmlStreamEventReceiver sink) {
+        return wrapInParts(this, Collections.emptySet(), sink);
+      }
+
+      @Override
+      public String toString() {
+        return "(" + g + " \u2218 " + f + ")";
+      }
     }
   }
 }

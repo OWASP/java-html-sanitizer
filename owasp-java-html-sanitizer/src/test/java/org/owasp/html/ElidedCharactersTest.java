@@ -29,6 +29,7 @@ package org.owasp.html;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -283,5 +284,98 @@ class ElidedCharactersTest {
     assertEquals(
         "<a href=\"/\" title=\"a\nb\">x</a>",
         LINKS_WITH_TITLES.sanitize("<a href=\"/\" title=\"a\r\nb\">x</a>"));
+  }
+
+  /**
+   * Parsed HTML never holds these characters, but an event caller, such as a
+   * preprocessor, can pass them.
+   */
+  @Test
+  void testPoliciesJudgeEventValuesWithoutDiscouragedCharacters() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("svg", "path")
+        .allowAttributes("fill", "mask", "cursor", "attributeName")
+            .onElements("path")
+        .allowAttributes("class").matching(v -> !v.startsWith("admin"))
+            .onElements("path")
+        .allowOnlyRelativeUrls().toFactory();
+    for (String c : DISCOURAGED) {
+      for (String[] attr : new String[][] {
+          { "fill", "u" + c + "rl" + c + "('https://evil.example/x')" },
+          { "mask", "image-set" + c + "('https://evil.example/x' 1x)" },
+          { "cursor", "url" + c + "('https://evil.example/x'), auto" },
+          { "class", "ad" + c + "min" },
+          { "attributeName", "hr" + c + "ef" },
+      }) {
+        assertEquals("<svg><path></path></svg>", events(policy, attr));
+      }
+      assertEquals("<svg><path fill=\"red\" class=\"user\"></path></svg>",
+          events(policy, "fill", "re" + c + "d", "class", "us" + c + "er"));
+    }
+  }
+
+  @Test
+  void testAListenerHearsOfTheValueThatWasGiven() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("svg", "path")
+        .allowAttributes("class").matching(v -> !v.startsWith("admin"))
+            .onElements("path")
+        .toFactory();
+    for (String c : DISCOURAGED) {
+      List<String> heard = new ArrayList<>();
+      StringBuilder out = new StringBuilder();
+      HtmlSanitizer.Policy p = policy.apply(
+          HtmlStreamRenderer.create(out, Handler.DO_NOTHING),
+          new HtmlChangeListener<List<String>>() {
+            @Override
+            public void discardedTag(List<String> log, String elementName) {
+              log.add(elementName);
+            }
+
+            @Override
+            public void discardedAttributes(
+                List<String> log, String tagName, String... names) {
+              // The names alone.  The values follow in discardedAttribute.
+            }
+
+            @Override
+            public void discardedAttribute(
+                List<String> log, String tagName, String name, String value) {
+              log.add(name + "=" + value);
+            }
+          }, heard);
+      assertEquals("<svg><path class=\"user\"></path></svg>",
+          send(p, out, "class", "ad" + c + "min", "class", "user"));
+      assertEquals(Arrays.asList("class=ad" + c + "min"), heard);
+    }
+  }
+
+  @Test
+  void testANullValueFromAnEventCallerDropsOnlyItsAttribute() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("svg", "path")
+        .allowAttributes("id", "class").onElements("path").toFactory();
+    for (String name : new String[] { "class", "title", "onclick" }) {
+      assertEquals("<svg><path id=\"i\"></path></svg>",
+          events(policy, name, null, "id", "i"));
+    }
+  }
+
+  private static String events(PolicyFactory policy, String... attrs) {
+    StringBuilder out = new StringBuilder();
+    return send(
+        policy.apply(HtmlStreamRenderer.create(out, Handler.DO_NOTHING)),
+        out, attrs);
+  }
+
+  private static String send(
+      HtmlSanitizer.Policy p, StringBuilder out, String... attrs) {
+    p.openDocument();
+    p.openTag("svg", new ArrayList<>());
+    p.openTag("path", new ArrayList<>(Arrays.asList(attrs)));
+    p.closeTag("path");
+    p.closeTag("svg");
+    p.closeDocument();
+    return out.toString();
   }
 }

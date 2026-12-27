@@ -85,11 +85,19 @@ public final class PolicyFactory
     return preprocessor;
   }
 
-  /** Produces a sanitizer that emits tokens to {@code out}. */
+  /**
+   * Produces a sanitizer that emits tokens to {@code out}.
+   * <p>
+   * Pass it to {@link HtmlSanitizer#sanitize(String, HtmlSanitizer.Policy)},
+   * which also runs any preprocessor from
+   * {@link HtmlPolicyBuilder#withPreprocessor}.  Code that sends events to the
+   * policy itself, or that hides it in a receiver of its own, has to run the
+   * preprocessor itself.
+   */
   public HtmlSanitizer.Policy apply(@Nonnull HtmlStreamEventReceiver out) {
     return new ElementAndAttributePolicyBasedSanitizerPolicy(
         postprocessor.wrap(out), policies, textContainers,
-        disallowedTextContainers);
+        disallowedTextContainers, preprocessor);
   }
 
   /**
@@ -152,8 +160,7 @@ public final class PolicyFactory
         apply(
             HtmlStreamRenderer.create(out, Handler.DO_NOTHING),
             listener,
-            context),
-        preprocessor);
+            context));
     return out.toString();
   }
 
@@ -176,6 +183,19 @@ public final class PolicyFactory
    * factory also allows {@code style} on an element, only what both allow is
    * kept there, whether the other vets it by a schema or by a
    * {@code matching(...)} policy.
+   * <p>
+   * An SVG animation may target only an attribute that the combined attribute
+   * policies allow with any value on every element.  What an
+   * {@link ElementPolicy} does to attributes is not considered, and neither is
+   * a {@code disallowAttributes(...).onElements(...)} in one factory if the
+   * other allows the attribute globally, since that allows it on the element
+   * too.  Each factory's own limits on what its animations may target stay in
+   * force.
+   * <p>
+   * An element that a custom element policy renames to {@code a} gets the
+   * {@code rel} values that the combined policy requires on {@code a}.  If
+   * neither factory allows {@code a} itself, it gets those of the factories
+   * that allow the element.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder
@@ -247,8 +267,12 @@ public final class PolicyFactory
           ab.put(attrName, e.getValue());
         }
       }
-      allGlobalAttrPolicies = Collections.unmodifiableMap(ab);
+      allGlobalAttrPolicies = ab;
     }
+    // Either factory may constrain an attribute that the other lets an SVG
+    // animation change.
+    allGlobalAttrPolicies = new HashMap<>(allGlobalAttrPolicies);
+    HtmlPolicyBuilder.guardAnimationTargets(allGlobalAttrPolicies, builder);
     HtmlStreamEventProcessor compositionOfPreprocessors
         = HtmlStreamEventProcessor.Processors.compose(
             this.preprocessor, f.preprocessor);
@@ -257,7 +281,8 @@ public final class PolicyFactory
             this.postprocessor, f.postprocessor);
     return new PolicyFactory(
         Collections.unmodifiableMap(builder), allTextContainers,
-        allDisallowedTextContainers, allGlobalAttrPolicies,
+        allDisallowedTextContainers,
+        Collections.unmodifiableMap(allGlobalAttrPolicies),
         compositionOfPreprocessors, compositionOfPostprocessors);
   }
 }

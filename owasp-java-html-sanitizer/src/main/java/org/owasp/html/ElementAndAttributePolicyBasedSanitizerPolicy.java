@@ -49,6 +49,7 @@ import static org.owasp.shim.Java8Shim.j8;
 @NotThreadSafe
 class ElementAndAttributePolicyBasedSanitizerPolicy
     implements HtmlSanitizer.Policy,
+               HtmlSanitizer.PreprocessedPolicy,
                TagBalancingHtmlStreamEventReceiver.TextSuppressionPolicy,
                TagBalancingHtmlStreamEventReceiver.OpenTagOutputPolicy,
                TagBalancingHtmlStreamEventReceiver.PushedOutTablePolicy,
@@ -67,6 +68,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   final Set<String> disallowedTextContainers;
   private final HtmlStreamEventReceiver out;
+  private final HtmlStreamEventProcessor preprocessor;
+  /** Adds rel values to an element that a policy renamed to {@code a}. */
+  private final @Nullable ElementPolicy linkGuard;
   /**
    * True to skip textual content.  Used to ignore the content of embedded CDATA
    * content that is not meant to be human-readable.
@@ -285,9 +289,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       HtmlStreamEventReceiver out,
       Map<String, ElementAndAttributePolicies> elAndAttrPolicies,
       Set<String> allowedTextContainers,
-      Set<String> disallowedTextContainers) {
+      Set<String> disallowedTextContainers,
+      HtmlStreamEventProcessor preprocessor) {
     this.out = out;
+    this.preprocessor = preprocessor;
     this.elAndAttrPolicies = j8().mapCopyOf(elAndAttrPolicies);
+    this.linkGuard = HtmlPolicyBuilder.linkGuard(elAndAttrPolicies);
     this.allowedTextContainers = j8().setCopyOf(allowedTextContainers);
     this.disallowedTextContainers = j8().setCopyOf(disallowedTextContainers);
     HtmlStreamEventReceiver sink = out;
@@ -295,6 +302,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       sink = ((HtmlStreamEventReceiverWrapper) sink).underlying;
     }
     this.outIsLibraryRenderer = sink instanceof HtmlStreamRenderer;
+  }
+
+  public HtmlStreamEventProcessor preprocessor() {
+    return preprocessor;
   }
 
   /**
@@ -1442,6 +1453,15 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     if (HtmlStreamRenderer.emitsContentLiterally(elementName, false)) {
       return false;
     }
+    return startTagUsesOutputForeignContentRules(elementName, attrs);
+  }
+
+  /**
+   * Whether a browser would insert the element as SVG or MathML at this point
+   * of the output.  False where that is not known.
+   */
+  private boolean startTagUsesOutputForeignContentRules(
+      String elementName, List<String> attrs) {
     HtmlSanitizer.ForeignContentContext templateContext =
         currentOutputTemplateForeignContent();
     HtmlSanitizer.ForeignContentContext context = templateContext != null
@@ -1532,11 +1552,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // Once unknown (e.g. after a retained template), even a new svg root
     // cannot establish a known context, so its image elements are dropped too.
     if ("image".equals(adjustedElementName)) {
-      HtmlSanitizer.ForeignContentContext templateContext =
-          currentOutputTemplateForeignContent();
-      HtmlSanitizer.ForeignContentContext context = templateContext != null
-          ? templateContext : outputForeignContent;
-      if (!context.startTagUsesForeignContentRules(adjustedElementName, attrs)) {
+      // Browsers that follow the older rules for select ignore an svg start in
+      // one and end the select at a table part or an input, so an image that
+      // follows is HTML there.
+      if (hasOpenHtmlOutputSelect()
+          || !startTagUsesOutputForeignContentRules(
+                 adjustedElementName, attrs)) {
         adjustedElementName = null;
       }
     }
@@ -1930,7 +1951,19 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       int nKept = 0;
       for (Iterator<String> read = attrs.iterator(); read.hasNext();) {
         String name = read.next();
-        String value = read.next();
+        String given = read.next();
+        // An event caller, such as a preprocessor, can pass null, or
+        // characters that the renderer drops.  The policies must judge what it
+        // will write.  In a URL attribute the guard percent-encodes them
+        // instead.
+        String value = given;
+        if (given != null) {
+          String written = Encoding.stripBannedCodeunits(given);
+          if (!written.equals(given)
+              && !HtmlPolicyBuilder.isUrlAttribute(name)) {
+            value = written;
+          }
+        }
         AttributePolicy attrPolicy
             = policies.attrPolicies.get(name);
         String adjustedValue;
@@ -1945,7 +1978,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           adjustedValue = null;
         }
         if (adjustedValue == null) {
-          reportDiscardedAttribute(name, value);
+          // The listener looks the pair up by the value it was given.
+          reportDiscardedAttribute(name, given);
         } else {
           write.next();
           write.set(name);
@@ -1976,6 +2010,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         adjustedElementName = outIsLibraryRenderer
             ? HtmlStreamRenderer.safeName(adjustedElementName)
             : HtmlLexer.canonicalElementName(adjustedElementName);
+        if (linkGuard != null
+            && "a".equals(adjustedElementName) && !"a".equals(elementName)) {
+          linkGuard.apply(adjustedElementName, attrs);
+        }
       }
     } else {
       adjustedElementName = null;
@@ -2110,16 +2148,31 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // held to the same bar as one written under that name: text in it needs
     // allowTextIn on that name too.
     boolean literal = isLiteralContentElement(adjustedElementName);
+    // The renderer escapes text anywhere inside svg or math, but it is still
+    // a stylesheet or script there.  A browser reads such an element as HTML
+    // in a MathML mi or an SVG foreignObject, and in SVG it applies a style
+    // and runs a script as well.
+    boolean literalByName = HtmlStreamRenderer.emitsContentLiterally(
+        adjustedElementName, false);
     skipText = disallowedTextContainers.contains(elementName)
         || (!allowedTextContainers.contains(elementName)
             && !holdsTextAsForeignElement(adjustedElementName, attrs))
-        || (literal && !allowedTextContainers.contains(adjustedElementName));
+        || (literalByName
+            && !allowedTextContainers.contains(adjustedElementName));
     boolean enteringKeptCdata = literal && !skipText;
     if (!inKeptCdataElement && enteringKeptCdata) {
       keptCdataElementName = adjustedElementName;
       literalTextTail = "";
     }
-    inKeptLiteralElement = inKeptLiteralElement || literal;
+    // Where a browser reads the element's content literally, the tags inside
+    // it are text of the element, and so is the text inside those.  Where it
+    // does not, the text of a tag that is dropped inside it would still land
+    // in it, so nothing inside is kept either if it may not hold text.
+    inKeptLiteralElement = inKeptLiteralElement || literal
+        || (literalByName
+            && (skipText || hasOpenHtmlOutputSelect()
+                || !startTagUsesOutputForeignContentRules(
+                       adjustedElementName, attrs)));
     inKeptCdataElement = inKeptCdataElement || enteringKeptCdata;
     // Judged before this element is in foreign content itself: a browser
     // parses the content of an svg or math element as markup, but the

@@ -33,6 +33,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Tests {@link CssSchema#toAttributePolicy}. */
@@ -350,5 +351,55 @@ final class CssSchemaAttributePolicyTest {
         policy.sanitize(
             "<div style=\"background-image: url(javascript:alert%281%29)\">"
             + "x</div>"));
+  }
+
+  private static String background(String css, Function<String, String> f) {
+    return new HtmlPolicyBuilder().allowElements("p").allowAttributes("style")
+        .matching(CssSchema.DEFAULT.toAttributePolicy(f)).onElements("p")
+        .toFactory()
+        .sanitize("<p style=\"background-image:" + css + "\">x</p>");
+  }
+
+  /** The rewriter's Javadoc says that it is never passed these. */
+  @Test
+  void testRewriterIsNotCalledWithAnEmptyUrl() {
+    for (String css : new String[] {
+        "url()", "url('')", "''", "' '", "'\\9'", "url(\\20)",
+    }) {
+      assertEquals("<p>x</p>", background(css, url -> {
+        assertFalse(url.isEmpty(), css);
+        return "/called";
+      }));
+    }
+  }
+
+  /**
+   * The renderer drops some characters.  A URL that the rewriter accepted
+   * must not turn into another one when it does.
+   */
+  @Test
+  void testDroppedCharactersInARewrittenUrlAreEncoded() {
+    Function<String, String> local =
+        url -> url.startsWith("//") || url.indexOf(':') >= 0 ? null : url;
+    assertEquals("<p>x</p>", background("'//evil.example/x'", local));
+    for (int cp = 0x80; cp < 0xa0; ++cp) {
+      String hex = Integer.toHexString(cp);
+      String expected = "<p style=\"background-image:url(&#39;/%c2%" + hex
+          + "/evil.example/x&#39;)\">x</p>";
+      assertEquals(expected,
+          background("'/\\" + hex + " /evil.example/x'", local));
+    }
+    for (String[] c : new String[][] {
+        { "\u007f", "%7f" }, { "\ufffe", "%ef%bf%be" }, { "\ufdd0", "%ef%b7%90" },
+        { "\ud800", "%ef%bf%bd" }, { "\udc00", "%ef%bf%bd" },
+        { "\ud83f\udffe", "%f0%9f%bf%be" },
+        // Kept by the renderer, so kept here.
+        { "\ud83d\ude00", "&#x1f600;" }, { "\u00e9", "\u00e9" },
+    }) {
+      assertEquals("<p style=\"background-image:url(&#39;/" + c[1]
+          + "/e&#39;)\">x</p>", background("'/a'", url -> "/" + c[0] + "/e"));
+      assertEquals("<p style=\"background-image:url(&#39;/" + c[1]
+          + "&#39;)\">x</p>", background("'/a'", url -> "/" + c[0]));
+    }
   }
 }

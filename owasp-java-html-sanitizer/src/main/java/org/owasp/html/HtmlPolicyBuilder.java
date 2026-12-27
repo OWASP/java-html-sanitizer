@@ -128,6 +128,8 @@ import static org.owasp.shim.Java8Shim.j8;
  *     allows instead of rolling back overly permissive defaults.
  *   <li>The order of allows and disallows does not matter.
  *     Disallows trump allows whether they occur before or after them.
+ *     The exceptions are URL protocols, text in an element, and elements
+ *     without attributes: there the last call for a name wins.
  *     The only method that needs to be called in a particular place is
  *     {@link HtmlPolicyBuilder#build}.
  *     Allows or disallows after {@code build} is called have no
@@ -466,7 +468,7 @@ public class HtmlPolicyBuilder {
    *
    * // This: keep the values that are not bad.
    * .allowAttributes("src")
-   *     .matching(v -&gt; BAD_URL.matcher(v).find() ? null : v)
+   *     .matching(v -&gt; !BAD_URL.matcher(v).find())
    *     .onElements("img")
    * </pre>
    * A factory built the second way can also narrow a more permissive one
@@ -678,15 +680,21 @@ public class HtmlPolicyBuilder {
    * color, font-size, type-face, and other styling using the default schema;
    * but which does not allow content to escape its clipping context.
    * <p>
-   * "Does not allow content to escape its clipping context" is the reason
-   * {@link CssSchema#DEFAULT} withholds every property that changes how an
-   * element takes part in page layout: {@code display}, {@code position},
+   * That is the reason
+   * {@link CssSchema#DEFAULT} withholds the properties that position, stack
+   * or hide an element or choose its layout mode: {@code display}, {@code position},
    * {@code float}, {@code clear}, {@code overflow}, {@code z-index},
    * {@code opacity}, {@code visibility}, the offsets, and the flexbox, grid
-   * and {@code transform} families.  A style attribute can restyle content,
-   * but it cannot reposition it, lay something over the top of it, or hide
-   * it.  Note that this excludes {@code display:block} just as it excludes
+   * and {@code transform} families.  Note that this excludes {@code display:block} just as it excludes
    * {@code display:none} -- the whole property is withheld, not a few values.
+   * <p>
+   * What an element paints can still reach past its own box.  The default
+   * schema does not limit the size of an {@code outline}, a
+   * {@code box-shadow}, a {@code text-shadow} or a {@code text-indent}, so
+   * untrusted content can paint over the page around it.  Put sanitized
+   * output that may have styles in a block container that clips, for example
+   * a {@code div} with {@code overflow:hidden} or {@code contain:paint}.  An
+   * inline container such as a {@code span} does not clip.
    * <p>
    * A policy that needs layout control can opt in with
    * {@link CssSchema#union}, which is the supported way to widen the default
@@ -798,6 +806,11 @@ public class HtmlPolicyBuilder {
    * Pre-processors receive HTML events before the policy, so the policy will
    * be applied to anything they add.
    * Pre-processors are not in the TCB since they cannot bypass the policy.
+   * <p>
+   * {@link PolicyFactory#sanitize(String)} and {@link HtmlSanitizer#sanitize}
+   * run it.  Code that sends events to the policy from {@link #build} or
+   * {@link PolicyFactory#apply} itself, or that wraps that policy in a policy
+   * of its own, has to run the pre-processor itself.
    */
   public HtmlPolicyBuilder withPreprocessor(HtmlStreamEventProcessor pp) {
     this.preprocessor = HtmlStreamEventProcessor.Processors.compose(
@@ -880,9 +893,7 @@ public class HtmlPolicyBuilder {
 
       @Override
       AttributePolicy makeGuard(AttributeGuardIntermediates intermediates) {
-        final Set<String> animatable = intermediates.animatableAttributeNames;
-        return (elementName, attributeName, value) ->
-            animatable.contains(value) ? value : null;
+        return new AttributeNameGuard(intermediates.animatableAttributeNames);
       }
 
       @Override
@@ -954,7 +965,14 @@ public class HtmlPolicyBuilder {
         new StylingPolicy.UrlPolicyRewriter(
             AttributePolicy.Util.join(
                 intermediates.styleUrlPolicy,
-                intermediates.urlAttributePolicy)));
+                intermediates.urlAttributePolicy)),
+        true);
+  }
+
+  /** Whether the attribute holds a URL, or a list of them, by itself. */
+  static boolean isUrlAttribute(String attributeName) {
+    AttributeGuardMaker guard = guardMakerFor(attributeName);
+    return guard != null && guard.trimsValue();
   }
 
   /**
@@ -1085,18 +1103,18 @@ public class HtmlPolicyBuilder {
     Set<String> allowedProtocols = j8().setCopyOf(this.allowedProtocols);
 
     // Implement requireRelsOnLinks & skip...
-    {
-      ElementPolicy linkPolicy = elPolicies.get("a");
-      if (linkPolicy != null) {
-        RelsOnLinksPolicy relsOnLinksPolicy = RelsOnLinksPolicy.create(
-            this.extraRelsForLinks != null
-            ? this.extraRelsForLinks : j8().setOf(),
-            this.skipRelsForLinks != null
-            ? this.skipRelsForLinks : j8().setOf());
-        elPolicies.put(
-            "a",
-            ElementPolicy.Util.join(linkPolicy, relsOnLinksPolicy));
-      }
+    for (Map.Entry<String, ElementPolicy> e : elPolicies.entrySet()) {
+      boolean isLink = "a".equals(e.getKey());
+      // A custom policy, from here or from a factory joined later, can rename
+      // any other element to a.
+      e.setValue(ElementPolicy.Util.join(
+          e.getValue(),
+          RelsOnLinksPolicy.create(
+              this.extraRelsForLinks != null
+              ? this.extraRelsForLinks : j8().setOf(),
+              this.skipRelsForLinks != null
+              ? this.skipRelsForLinks : j8().setOf(),
+              !isLink)));
     }
 
     // Add guards on top of any custom policies.
@@ -1106,34 +1124,9 @@ public class HtmlPolicyBuilder {
           ? UrlProtocolGuard.RELATIVE_ONLY
           : UrlProtocolGuard.forProtocols(allowedProtocols);
 
-      // The attributes an SVG animation may target.  An animation can write
-      // any value into its target on any element, so only an attribute that
-      // the policy would keep with any value on any element qualifies: one
-      // allowed globally with no value constraint, not narrowed or
-      // disallowed on any element, and needing no guard.  rel and target are
-      // left out because RelsOnLinksPolicy decides a link's rels from them as
-      // the sanitizer sees them.
-      Set<String> animatableAttributeNames = new HashSet<>();
-      for (Map.Entry<String, AttributePolicy> e
-           : globalAttrPolicies.entrySet()) {
-        String attributeName = e.getKey();
-        if (AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())
-            && guardMakerFor(attributeName) == null
-            && !"rel".equals(attributeName)
-            && !"target".equals(attributeName)) {
-          animatableAttributeNames.add(attributeName);
-        }
-      }
-      for (Map<String, AttributePolicy> policies : attrPolicies.values()) {
-        for (Map.Entry<String, AttributePolicy> e : policies.entrySet()) {
-          if (!AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())) {
-            animatableAttributeNames.remove(e.getKey());
-          }
-        }
-      }
       AttributeGuardIntermediates intermediates = new AttributeGuardIntermediates(
           urlAttributePolicy, this.styleUrlPolicy, this.stylingPolicySchema,
-          j8().setCopyOf(animatableAttributeNames));
+          animatableAttributeNames(globalAttrPolicies, attrPolicies.values()));
       for (Map.Entry<String, AttributePolicy> e
            : globalAttrPolicies.entrySet()) {
         AttributeGuardMaker guardMaker = guardMakerFor(e.getKey());
@@ -1227,6 +1220,115 @@ public class HtmlPolicyBuilder {
     return compiledState;
   }
 
+  /**
+   * The attributes an SVG animation may target.  An animation can write
+   * any value into its target on any element, so only an attribute that
+   * the policy would keep with any value on any element qualifies: one
+   * allowed globally with no value constraint, not narrowed or
+   * disallowed on any element, and needing no guard.  rel and target are
+   * left out because RelsOnLinksPolicy decides a link's rels from them as
+   * the sanitizer sees them.
+   */
+  private static Set<String> animatableAttributeNames(
+      Map<String, AttributePolicy> globalAttrPolicies,
+      Iterable<? extends Map<String, AttributePolicy>> elementAttrPolicies) {
+    Set<String> names = new HashSet<>();
+    for (Map.Entry<String, AttributePolicy> e : globalAttrPolicies.entrySet()) {
+      String attributeName = e.getKey();
+      if (AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())
+          && guardMakerFor(attributeName) == null
+          && !"rel".equals(attributeName)
+          && !"target".equals(attributeName)) {
+        names.add(attributeName);
+      }
+    }
+    for (Map<String, AttributePolicy> policies : elementAttrPolicies) {
+      for (Map.Entry<String, AttributePolicy> e : policies.entrySet()) {
+        if (!AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())) {
+          names.remove(e.getKey());
+        }
+      }
+    }
+    return j8().setCopyOf(names);
+  }
+
+  /**
+   * Guards attributeName in policies that {@link PolicyFactory#and} combined,
+   * since each builder's own guard knows only the constraints in that builder.
+   *
+   * @param globalAttrPolicies the combined global policies.  Modified in place.
+   * @param policies the combined element policies, which take the global ones
+   *     into account.  Modified in place.
+   */
+  static void guardAnimationTargets(
+      Map<String, AttributePolicy> globalAttrPolicies,
+      Map<String, ElementAndAttributePolicies> policies) {
+    boolean allowed = allowsAttributeName(globalAttrPolicies);
+    List<Map<String, AttributePolicy>> elementAttrPolicies = new ArrayList<>();
+    for (ElementAndAttributePolicies p : policies.values()) {
+      elementAttrPolicies.add(p.attrPolicies);
+      allowed = allowed || allowsAttributeName(p.attrPolicies);
+    }
+    if (!allowed) { return; }
+    AttributeNameGuard guard = new AttributeNameGuard(
+        animatableAttributeNames(globalAttrPolicies, elementAttrPolicies));
+    addAttributeNameGuard(globalAttrPolicies, guard);
+    for (Map.Entry<String, ElementAndAttributePolicies> e
+         : policies.entrySet()) {
+      ElementAndAttributePolicies p = e.getValue();
+      if (allowsAttributeName(p.attrPolicies)) {
+        Map<String, AttributePolicy> guarded = new HashMap<>(p.attrPolicies);
+        addAttributeNameGuard(guarded, guard);
+        e.setValue(new ElementAndAttributePolicies(
+            p.elementName, p.elPolicy, guarded, p.htmlTagSkipType));
+      }
+    }
+  }
+
+  /**
+   * The guard that adds {@code rel} values to {@code a} under the given
+   * policies, for elements that a custom policy renames to {@code a}, or null
+   * if the policies do not allow {@code a}.
+   */
+  static @Nullable ElementPolicy linkGuard(
+      Map<String, ElementAndAttributePolicies> policies) {
+    ElementAndAttributePolicies link = policies.get("a");
+    return link != null ? relsGuardOf(link.elPolicy) : null;
+  }
+
+  private static @Nullable RelsOnLinksPolicy relsGuardOf(ElementPolicy policy) {
+    if (policy instanceof RelsOnLinksPolicy) {
+      return (RelsOnLinksPolicy) policy;
+    }
+    if (policy instanceof JoinedElementPolicy) {
+      for (ElementPolicy part : ((JoinedElementPolicy) policy).policies) {
+        if (part instanceof RelsOnLinksPolicy) {
+          return (RelsOnLinksPolicy) part;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** The names under which a policy can allow attributeName; see HtmlLexer. */
+  private static final String[] ATTRIBUTE_NAME_SPELLINGS = {
+      "attributeName", "attributename" };
+
+  private static boolean allowsAttributeName(
+      Map<String, AttributePolicy> attrPolicies) {
+    for (String name : ATTRIBUTE_NAME_SPELLINGS) {
+      if (attrPolicies.containsKey(name)) { return true; }
+    }
+    return false;
+  }
+
+  private static void addAttributeNameGuard(
+      Map<String, AttributePolicy> attrPolicies, AttributeNameGuard guard) {
+    for (String name : ATTRIBUTE_NAME_SPELLINGS) {
+      attrPolicies.computeIfPresent(name, (k, policy) -> guard.addTo(policy));
+    }
+  }
+
   private HtmlTagSkipType getHtmlTagSkipType(String elementName) {
     HtmlTagSkipType htmlTagSkipType = skipIssueTagMap.get(elementName);
     if (htmlTagSkipType == null) {
@@ -1258,12 +1360,16 @@ public class HtmlPolicyBuilder {
      * allowed by later {@code allow*} calls.
      * Multiple calls to {@code matching} are combined so that the policies
      * receive the value in order, each seeing the value after any
-     * transformation by a previous policy.
+     * transformation by a previous policy.  A
+     * {@link AttributePolicy.JoinableAttributePolicy}, such as one from
+     * {@link CssSchema#toAttributePolicy()}, runs after the ordinary ones;
+     * see {@link AttributePolicy.Util#join}.  A policy that equals an earlier
+     * one runs only once, in the place of the first.
      * <p>
      * On a URL attribute such as {@code href} or {@code src}, the protocol
      * guard built from {@link HtmlPolicyBuilder#allowUrlProtocols} runs after
      * the policies given here and vets what they produce.  The first policy
-     * sees the value after entity decoding and without the HTML whitespace
+     * to run sees the value after entity decoding and without the HTML whitespace
      * around it, but before the guard percent-encodes parentheses and control
      * characters, so a pattern should match them as written; one that expects
      * the encoded form rejects the raw one, which fails closed.  A later
@@ -1284,7 +1390,9 @@ public class HtmlPolicyBuilder {
      * hand the guard an {@code https:} URL that carries the unvetted one to the
      * redirector.  Such a policy should vet the protocol itself first, for
      * example by putting a {@link FilterUrlByProtocolAttributePolicy} ahead
-     * of it:
+     * of it.  The policy that vets must not be a
+     * {@code JoinableAttributePolicy}, since those run after all ordinary
+     * policies, whatever order you add them in:
      *
      * <pre>{@code
      * AttributePolicy vetProtocol = new FilterUrlByProtocolAttributePolicy(
@@ -1391,7 +1499,8 @@ public class HtmlPolicyBuilder {
     /**
      * Allows the given attributes on any elements but filters the
      * attributes' values based on previous calls to {@code matching(...)}.
-     * Global attribute policies are applied after element specific policies.
+     * Global attribute policies are applied after element specific policies,
+     * except as {@link AttributePolicy.Util#join} says.
      * Be careful of using this with attributes like <code>type</code> which
      * have different meanings on different attributes.
      * Also be careful of allowing globally attributes like <code>href</code>
@@ -1445,25 +1554,87 @@ public class HtmlPolicyBuilder {
   }
 
 
-  private static final class RelsOnLinksPolicy
+  private static final class AttributeNameGuard extends PolicyGuard
+      implements AttributePolicy.JoinableAttributePolicy {
+    /** Keeps the names that every guard allows. */
+    private static final Joinable.JoinStrategy<
+        AttributePolicy.JoinableAttributePolicy> INTERSECT = toJoin -> {
+          Set<String> common = null;
+          for (AttributePolicy.JoinableAttributePolicy p : toJoin) {
+            Set<String> names = ((AttributeNameGuard) p).animatable;
+            if (common == null) {
+              common = new HashSet<>(names);
+            } else {
+              common.retainAll(names);
+            }
+          }
+          return new AttributeNameGuard(j8().setCopyOf(common));
+        };
+
+    private final Set<String> animatable;
+
+    AttributeNameGuard(Set<String> animatable) {
+      this.animatable = animatable;
+    }
+
+    public @Nullable String apply(
+        String elementName, String attributeName, String value) {
+      return animatable.contains(value) ? value : null;
+    }
+
+    public Joinable.JoinStrategy<AttributePolicy.JoinableAttributePolicy>
+    getJoinStrategy() {
+      return INTERSECT;
+    }
+
+    /**
+     * Adds this guard to a policy, by narrowing the guard that ends it if it
+     * has one.  Joining the policy again instead would hand an application's
+     * join strategy what it returned the first time.
+     */
+    AttributePolicy addTo(AttributePolicy policy) {
+      if (policy instanceof JoinedAttributePolicy) {
+        List<AttributePolicy> parts = new ArrayList<>(
+            ((JoinedAttributePolicy) policy).policies);
+        int last = parts.size() - 1;
+        if (parts.get(last) instanceof AttributeNameGuard) {
+          parts.set(last, AttributePolicy.Util.join(parts.get(last), this));
+          return new JoinedAttributePolicy(parts);
+        }
+      }
+      return AttributePolicy.Util.join(policy, this);
+    }
+  }
+
+  private static final class RelsOnLinksPolicy extends PolicyGuard
       implements ElementPolicy.JoinableElementPolicy {
     final Set<String> extra;
     final Set<String> skip;
+    /**
+     * True on an element other than {@code a}, where this applies only once a
+     * custom policy has renamed the element to {@code a}.
+     */
+    final boolean onlyIfRenamed;
     final List<String> whenTargetPresent;
 
     static final RelsOnLinksPolicy EMPTY = new RelsOnLinksPolicy(
-        j8().setOf(), j8().setOf());
+        j8().setOf(), j8().setOf(), false);
 
     static RelsOnLinksPolicy create(
         Set<? extends String> extra,
-        Set<? extends String> skip) {
-      if (extra.isEmpty() && skip.isEmpty()) { return EMPTY; }
-      return new RelsOnLinksPolicy(extra, skip);
+        Set<? extends String> skip,
+        boolean onlyIfRenamed) {
+      if (extra.isEmpty() && skip.isEmpty() && !onlyIfRenamed) {
+        return EMPTY;
+      }
+      return new RelsOnLinksPolicy(extra, skip, onlyIfRenamed);
     }
 
     RelsOnLinksPolicy(
         Set<? extends String> extra,
-        Set<? extends String> skip) {
+        Set<? extends String> skip,
+        boolean onlyIfRenamed) {
+      this.onlyIfRenamed = onlyIfRenamed;
       this.extra = j8().setCopyOf(extra);
       this.skip = j8().setCopyOf(skip);
       Set<String> targetOnly = new HashSet<>();
@@ -1473,10 +1644,17 @@ public class HtmlPolicyBuilder {
       this.whenTargetPresent = j8().listCopyOf(targetOnly);
     }
 
+    /**
+     * The index of the value of the first attribute with the given name, in
+     * any case, or -1.  A custom element policy may add a name in upper case,
+     * and the renderer writes it in lower case.
+     */
     private static int indexOfAttributeValue(
         String canonAttrName, List<String> attrs) {
-      for (int i = 0, n = attrs.size(); i < n; i += 2) {
-        if (canonAttrName.equals(attrs.get(i))) {
+      int i = 0;
+      for (Iterator<String> it = attrs.iterator(); it.hasNext(); ++i) {
+        String s = it.next();
+        if ((i & 1) == 0 && canonAttrName.equals(Strings.toLowerCase(s))) {
           return i + 1;
         }
       }
@@ -1485,13 +1663,13 @@ public class HtmlPolicyBuilder {
 
     /**
      * True if attrs has a URL that browsers follow when the element is
-     * clicked: {@code href}, or {@code xlink:href} on an SVG link, which
-     * keeps the case it was allowed in.
+     * clicked: {@code href}, or {@code xlink:href} on an SVG link.  Either
+     * can be in any case, as above.
      */
     private static boolean hasLinkUrl(List<String> attrs) {
       for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
-        String name = it.next();
-        if ("href".equals(name) || "xlink:href".equals(Strings.toLowerCase(name))) {
+        String name = Strings.toLowerCase(it.next());
+        if ("href".equals(name) || "xlink:href".equals(name)) {
           return true;
         }
         if (it.hasNext()) {
@@ -1502,7 +1680,8 @@ public class HtmlPolicyBuilder {
     }
 
     public String apply(String elementName, List<String> attrs) {
-      if (hasLinkUrl(attrs)) {
+      if ((!onlyIfRenamed || "a".equals(Strings.toLowerCase(elementName)))
+          && hasLinkUrl(attrs)) {
         // It's a link.
         boolean hasTarget = indexOfAttributeValue("target", attrs) >= 0;
         if (hasTarget || !extra.isEmpty()) {
@@ -1587,13 +1766,15 @@ public class HtmlPolicyBuilder {
         Iterable<? extends JoinableElementPolicy> toJoin) {
       Set<String> extra = new LinkedHashSet<>();
       Set<String> skip = new LinkedHashSet<>();
+      boolean onlyIfRenamed = true;
       for (JoinableElementPolicy ep : toJoin) {
         RelsOnLinksPolicy p = (RelsOnLinksPolicy) ep;
+        onlyIfRenamed &= p.onlyIfRenamed;
         extra.addAll(p.extra);
         skip.addAll(p.skip);
       }
       extra.removeAll(skip);
-      return RelsOnLinksPolicy.create(extra, skip);
+      return RelsOnLinksPolicy.create(extra, skip, onlyIfRenamed);
     }
   }
 }

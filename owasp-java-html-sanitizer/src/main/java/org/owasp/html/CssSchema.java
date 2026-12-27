@@ -515,7 +515,8 @@ public final class CssSchema {
    * built this way is <b>not</b> wired to
    * {@link HtmlPolicyBuilder#allowUrlsInStyles(AttributePolicy)} or
    * {@link HtmlPolicyBuilder#allowUrlProtocols(String...)}, so vetting URLs
-   * is entirely the caller's job.  URLs in CSS are typically loaded without
+   * is the caller's job, unless the builder also vets the element's
+   * {@code style}, as described below.  URLs in CSS are typically loaded without
    * user interaction, the way {@code <img src=...>} is, so a greater degree
    * of scrutiny is warranted than for a link.  If in doubt, prefer
    * {@link #toAttributePolicy()}, which drops them.
@@ -531,11 +532,15 @@ public final class CssSchema {
    * }</pre>
    *
    * <p>If an element also gets a {@code style} policy from
-   * {@link HtmlPolicyBuilder#allowStyling()}, the two are joined, and joining
-   * narrows: the schemas intersect, and both rewriters run in turn, so either
-   * one can drop a URL.  A policy attached here therefore restricts the
+   * {@link HtmlPolicyBuilder#allowStyling()}, this one runs first and the
+   * builder's vets the result, so a property has to pass both schemas unless
+   * another policy that runs in between rewrites the value.
+   * {@code urlRewriter} likewise runs before the
+   * {@link HtmlPolicyBuilder#allowUrlsInStyles} policy and the protocol
+   * check, and each of them can drop the URL it returns.  A policy attached here therefore restricts the
    * element it is attached to; it cannot grant it a property the global
-   * schema withholds.
+   * schema withholds.  {@code urlRewriter} is still called for URLs in
+   * properties that the builder's schema then drops.
    *
    * @param urlRewriter receives the decoded content of a {@code url(...)}
    *     value and returns the URL to use, or {@code null} or the empty string

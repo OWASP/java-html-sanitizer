@@ -41,7 +41,8 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
  * ones to reduce the attack-surface.
  */
 @TCB
-final class StylingPolicy implements JoinableAttributePolicy {
+final class StylingPolicy extends PolicyGuard
+    implements JoinableAttributePolicy {
 
   private static final String HEX_DIGITS = "0123456789abcdef";
 
@@ -61,7 +62,9 @@ final class StylingPolicy implements JoinableAttributePolicy {
    * Appends a URL that a URL policy returned as the content of a
    * {@code url('...')}.  The policy may return characters that end or escape
    * the CSS string, so they are percent-encoded after it has run, before the
-   * caller adds the delimiters.
+   * caller adds the delimiters.  So are those that the renderer would drop,
+   * which would join up the text on either side of them into a URL that the
+   * policy never saw.
    */
   static void appendCssUrlContent(String url, StringBuilder out) {
     for (int i = 0, n = url.length(); i < n; ++i) {
@@ -70,6 +73,18 @@ final class StylingPolicy implements JoinableAttributePolicy {
         out.append('%')
             .append(HEX_DIGITS.charAt(ch >> 4))
             .append(HEX_DIGITS.charAt(ch & 0xf));
+      } else if (Encoding.isPossiblyElidedCodeunit(ch)) {
+        int cp = url.codePointAt(i);
+        int end = i + Character.charCount(cp);
+        if (Character.isSupplementaryCodePoint(cp)
+            && !Encoding.isNoncharacter(cp)) {
+          out.append(url, i, end);  // The renderer keeps a well-formed pair.
+        } else {
+          // A lone surrogate has no UTF-8 encoding.
+          out.append(FilterUrlByProtocolAttributePolicy.percentEncodeUtf8(
+              Character.isSurrogate(ch) && end == i + 1 ? 0xfffd : cp));
+        }
+        i = end - 1;
       } else {
         out.append(ch);
       }
@@ -108,10 +123,24 @@ final class StylingPolicy implements JoinableAttributePolicy {
 
   final CssSchema cssSchema;
   final Function<String, String> urlRewriter;
+  private final boolean installedByBuilder;
 
+  /** A policy that an application attaches with {@code matching}. */
   StylingPolicy(CssSchema cssSchema, Function<String, String> urlRewriter) {
+    this(cssSchema, urlRewriter, false);
+  }
+
+  StylingPolicy(
+      CssSchema cssSchema, Function<String, String> urlRewriter,
+      boolean installedByBuilder) {
     this.cssSchema = cssSchema;
     this.urlRewriter = urlRewriter;
+    this.installedByBuilder = installedByBuilder;
+  }
+
+  @Override
+  boolean isInstalledByBuilder() {
+    return installedByBuilder;
   }
 
   public @Nullable String apply(
@@ -152,7 +181,8 @@ final class StylingPolicy implements JoinableAttributePolicy {
       }
 
       private void sanitizeAndAppendUrl(String urlContent) {
-        if (urlContent.length() < MAX_CSS_URL_LENGTH) {
+        if (!urlContent.isEmpty()
+            && urlContent.length() < MAX_CSS_URL_LENGTH) {
           String rewrittenUrl = urlRewriter.apply(urlContent);
           if (rewrittenUrl != null && !rewrittenUrl.isEmpty()) {
             if (hasTokens) { sanitizedCss.append(' '); }
@@ -253,7 +283,10 @@ final class StylingPolicy implements JoinableAttributePolicy {
       public void identifier(String uncanonToken) {
         String token = Strings.toLowerCase(uncanonToken);
         if ("!".equals(lastToken) && "important".equals(token)) {
-          emitToken("!important");
+          // On its own it is not a value.  It would keep the name of a
+          // property that the schema does not allow, and a browser reads
+          // --x:!important as a custom property with an empty value.
+          if (hasTokens) { emitToken("!important"); }
         } else if (cssProperty.literals.contains(token)) {
           emitToken(token);
         } else if ((cssProperty.bits & IDENT_TO_STRING) == IDENT_TO_STRING
@@ -390,6 +423,8 @@ final class StylingPolicy implements JoinableAttributePolicy {
     public JoinableAttributePolicy join(
         Iterable<? extends JoinableAttributePolicy> toJoin) {
       CssSchema cssSchema = null;
+      // The guards are joined apart from the custom policies.
+      boolean installedByBuilder = false;
       List<AttributePolicy> urlPolicies = new ArrayList<>();
       for (JoinableAttributePolicy p : toJoin) {
         StylingPolicy sp = (StylingPolicy) p;
@@ -399,6 +434,7 @@ final class StylingPolicy implements JoinableAttributePolicy {
         // properties that neither a nor b allowed on its own.
         cssSchema = cssSchema == null
             ? sp.cssSchema : CssSchema.intersection(cssSchema, sp.cssSchema);
+        installedByBuilder |= sp.installedByBuilder;
         urlPolicies.add(UrlPolicyRewriter.toAttributePolicy(sp.urlRewriter));
       }
       // The rewriters are joined as attribute policies rather than composed
@@ -410,7 +446,8 @@ final class StylingPolicy implements JoinableAttributePolicy {
           cssSchema,
           new UrlPolicyRewriter(
               AttributePolicy.Util.join(
-                  urlPolicies.toArray(new AttributePolicy[0]))));
+                  urlPolicies.toArray(new AttributePolicy[0]))),
+          installedByBuilder);
     }
   }
 

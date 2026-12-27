@@ -103,6 +103,9 @@ public final class HtmlSanitizer {
    *     HTML.  Typically, this policy ends up routing the events to an
    *     {@link HtmlStreamRenderer} after filtering.
    *     {@link HtmlPolicyBuilder} provides an easy way to create policies.
+   *     A policy from {@link HtmlPolicyBuilder#build} or
+   *     {@link PolicyFactory#apply} brings the preprocessor of its builder,
+   *     which this method runs.
    */
   public static void sanitize(
       @Nullable String html, final Policy policy) {
@@ -130,6 +133,13 @@ public final class HtmlSanitizer {
    *     parse events.
    *     Since the policy encapsulates its output buffer, this is not in the
    *     policy's TCB.
+   *     It receives the events first.  The preprocessors that the policy
+   *     brings from its builder run after it, except those that it already
+   *     includes: the same objects, alone or in a
+   *     {@link HtmlStreamEventProcessor.Processors#compose composition}.
+   *     So if the order of the builder's preprocessors matters, pass all of
+   *     them in that order or none: one that is left out runs after this one,
+   *     even if the builder has it first.
    */
   public static void sanitize(
       @Nullable String html, final Policy policy,
@@ -1435,8 +1445,23 @@ public final class HtmlSanitizer {
   }
 
 
+  /**
+   * Implemented by a policy that brings a preprocessor to run between the
+   * lexer and the balancer.  The policy cannot run it itself, since it sits
+   * behind the balancer.
+   */
+  interface PreprocessedPolicy {
+    /** The preprocessor, or the identity processor if there is none. */
+    HtmlStreamEventProcessor preprocessor();
+  }
+
   private static HtmlStreamEventReceiver initializePolicy(
-      Policy policy, HtmlStreamEventProcessor preprocessor) {
+      Policy policy, HtmlStreamEventProcessor explicitPreprocessor) {
+    HtmlStreamEventProcessor preprocessor = explicitPreprocessor;
+    if (policy instanceof PreprocessedPolicy) {
+      preprocessor = HtmlStreamEventProcessor.Processors.composeWithoutRepeats(
+          explicitPreprocessor, ((PreprocessedPolicy) policy).preprocessor());
+    }
     TagBalancingHtmlStreamEventReceiver balancer
         = new TagBalancingHtmlStreamEventReceiver(policy);
 

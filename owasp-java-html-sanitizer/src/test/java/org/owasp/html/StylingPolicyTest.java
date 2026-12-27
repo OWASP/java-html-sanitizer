@@ -34,6 +34,7 @@ import javax.annotation.Nullable;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class StylingPolicyTest {
@@ -72,6 +73,25 @@ class StylingPolicyTest {
         "background:url('pic.jpg#sanitized')", "background: url(pic.jpg)");
     assertSanitizedCss(null, "color:#urlabc");
     assertSanitizedCss(null, "color:#urlabcd");
+  }
+
+  /** On its own, !important must not keep the name of any property. */
+  @Test
+  void testImportantIsNotAValue() {
+    assertSanitizedCss("color:red !important", "color: red !important");
+    assertSanitizedCss("color:red !important", "color: red bogus!IMPORTANT");
+    for (String css : new String[] {
+        "--x:!important", "position:!important", "color:!important",
+        "position:fixed !important", "bogus: 1px !important",
+    }) {
+      assertSanitizedCss(null, css);
+      assertSanitizedCss("width:1px", css + ";width:1px");
+      assertSanitizedCss("width:1px", "width:1px;" + css);
+    }
+    assertSanitizedCss("color:red", "color:!important red");
+    String many = repeat("--x:!important;", 200000);
+    assertNull(assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> sanitizeCss(many)));
   }
 
   @Test
