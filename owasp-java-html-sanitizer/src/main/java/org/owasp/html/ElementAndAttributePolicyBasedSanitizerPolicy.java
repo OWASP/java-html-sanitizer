@@ -2147,10 +2147,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // in a MathML mi or an SVG foreignObject, and in SVG it applies a style
     // and runs a script as well.
     boolean literalByName = HtmlStreamRenderer.emitsContentLiterally(
-        outIsLibraryRenderer
-            ? HtmlStreamRenderer.safeName(adjustedElementName)
-            : adjustedElementName,
-        false);
+        adjustedElementName, false);
     skipText = disallowedTextContainers.contains(elementName)
         || (!allowedTextContainers.contains(elementName)
             && !holdsTextAsForeignElement(adjustedElementName, attrs))
@@ -2162,10 +2159,12 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       literalTextTail = "";
     }
     // Where a browser reads the element's content literally, the tags inside
-    // it are text of the element, and so is the text inside those.
+    // it are text of the element, and so is the text inside those.  Where it
+    // does not, the text of a tag that is dropped inside it would still land
+    // in it, so nothing inside is kept either if it may not hold text.
     inKeptLiteralElement = inKeptLiteralElement || literal
         || (literalByName
-            && (hasOpenHtmlOutputSelect()
+            && (skipText || hasOpenHtmlOutputSelect()
                 || !startTagUsesOutputForeignContentRules(
                        adjustedElementName, attrs)));
     inKeptCdataElement = inKeptCdataElement || enteringKeptCdata;
