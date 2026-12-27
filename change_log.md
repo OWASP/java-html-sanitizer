@@ -1,7 +1,7 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
-  * Next release
+  * Release 20261227.1
     * A preprocessor from `withPreprocessor(...)` now also runs when you pass
       a policy from `HtmlPolicyBuilder.build(...)` or `PolicyFactory.apply(...)`
       to `HtmlSanitizer.sanitize`, which used to skip it without notice.

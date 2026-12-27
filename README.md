@@ -47,7 +47,7 @@ Add this dependency inside `<dependencies>` in your `pom.xml`.
 <dependency>
     <groupId>com.googlecode.owasp-java-html-sanitizer</groupId>
     <artifactId>owasp-java-html-sanitizer</artifactId>
-    <version>20261226.1</version>
+    <version>20261227.1</version>
 </dependency>
 ```
 
@@ -61,7 +61,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.googlecode.owasp-java-html-sanitizer:owasp-java-html-sanitizer:20261226.1")
+    implementation("com.googlecode.owasp-java-html-sanitizer:owasp-java-html-sanitizer:20261227.1")
 }
 ```
 
@@ -72,7 +72,7 @@ Avoid version ranges and dynamic selectors such as `+`. Review the
 See the [Maven guide](docs/maven.md) for module path and bytecode checks,
 or [Getting Started](docs/getting_started.md) for installation without Maven.
 If the hosted Javadocs lag behind a release, download the
-[Javadoc JAR](https://repo.maven.apache.org/maven2/com/googlecode/owasp-java-html-sanitizer/owasp-java-html-sanitizer/20261226.1/owasp-java-html-sanitizer-20261226.1-javadoc.jar) and open `index.html` after extracting it.
+[Javadoc JAR](https://repo.maven.apache.org/maven2/com/googlecode/owasp-java-html-sanitizer/owasp-java-html-sanitizer/20261227.1/owasp-java-html-sanitizer-20261227.1-javadoc.jar) and open `index.html` after extracting it.
 
 ## Java compatibility
 
