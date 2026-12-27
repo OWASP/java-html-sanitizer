@@ -1951,13 +1951,18 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       int nKept = 0;
       for (Iterator<String> read = attrs.iterator(); read.hasNext();) {
         String name = read.next();
-        String value = read.next();
-        // An event caller, such as a preprocessor, can pass characters that
-        // the renderer drops.  The policies must judge what it will write.
-        // In a URL attribute the guard percent-encodes them instead.
-        String written = Encoding.stripBannedCodeunits(value);
-        if (!written.equals(value) && !HtmlPolicyBuilder.isUrlAttribute(name)) {
-          value = written;
+        String given = read.next();
+        // An event caller, such as a preprocessor, can pass null, or
+        // characters that the renderer drops.  The policies must judge what it
+        // will write.  In a URL attribute the guard percent-encodes them
+        // instead.
+        String value = given;
+        if (given != null) {
+          String written = Encoding.stripBannedCodeunits(given);
+          if (!written.equals(given)
+              && !HtmlPolicyBuilder.isUrlAttribute(name)) {
+            value = written;
+          }
         }
         AttributePolicy attrPolicy
             = policies.attrPolicies.get(name);
@@ -1973,7 +1978,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           adjustedValue = null;
         }
         if (adjustedValue == null) {
-          reportDiscardedAttribute(name, value);
+          // The listener looks the pair up by the value it was given.
+          reportDiscardedAttribute(name, given);
         } else {
           write.next();
           write.set(name);

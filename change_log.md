@@ -10,7 +10,9 @@ Most recent at top.
       your code works as before: what you pass runs first, and then those of
       the policy's preprocessors that it does not include.  They are compared
       as objects, so if you pass a new object that does the same job, both
-      run.  You can stop passing it, unless you combine it with another one
+      run.  If the builder has several, pass all of them in order or none: one
+      that you leave out runs after what you pass, even if the builder has it
+      first.  You can stop passing it, unless you combine it with another one
       that has to run after it.
       If you wrap the policy in a `Policy` of your own, the sanitizer still
       cannot see the preprocessor, so do pass it as the third argument.
@@ -55,16 +57,17 @@ Most recent at top.
     * SVG `image` is now dropped inside an HTML `select`.  Browsers that
       follow the older parsing rules for `select` could turn one there into
       an HTML `img`, which the policy may not allow.
-    * A custom element policy that renames an element to `style`, `script` or
-      another element that browsers read as raw text no longer keeps its text
-      inside `svg` or `math`, unless the policy calls `allowTextIn` for the
-      new name.  That was already the rule elsewhere.
+    * An element that a custom element policy renames to `style`, `script` or
+      `iframe` no longer keeps its text inside `svg` or `math`, unless the
+      policy calls `allowTextIn` for the new name.  That was already the rule
+      elsewhere.
     * Control characters and other characters that the output leaves out are
       now removed before an attribute policy sees the value, when a
       preprocessor or other code passes them.  Parsed HTML never held them.
-      URL attributes such as `href` still percent-encode them.  An SVG
-      attribute that takes a CSS URL, such as `fill`, is dropped if a custom
-      policy returns one.
+      In URL attributes such as `href`, a custom policy still sees them, and
+      the built-in check percent-encodes them afterwards.  An SVG attribute
+      that takes a CSS URL, such as `fill`, is dropped if a custom policy
+      returns one.
     * A URL that the function given to `CssSchema.toAttributePolicy` returns
       has such characters percent-encoded now, so that it cannot become
       another URL when they are left out.  The function is no longer called

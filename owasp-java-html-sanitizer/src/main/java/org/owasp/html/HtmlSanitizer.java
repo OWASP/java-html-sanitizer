@@ -137,6 +137,9 @@ public final class HtmlSanitizer {
    *     brings from its builder run after it, except those that it already
    *     includes: the same objects, alone or in a
    *     {@link HtmlStreamEventProcessor.Processors#compose composition}.
+   *     So if the order of the builder's preprocessors matters, pass all of
+   *     them in that order or none: one that is left out runs after this one,
+   *     even if the builder has it first.
    */
   public static void sanitize(
       @Nullable String html, final Policy policy,
