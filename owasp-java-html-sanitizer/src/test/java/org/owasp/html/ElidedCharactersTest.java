@@ -314,10 +314,62 @@ class ElidedCharactersTest {
     }
   }
 
+  @Test
+  void testAListenerHearsOfTheValueThatWasGiven() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("svg", "path")
+        .allowAttributes("class").matching(v -> !v.startsWith("admin"))
+            .onElements("path")
+        .toFactory();
+    for (String c : DISCOURAGED) {
+      List<String> heard = new ArrayList<>();
+      StringBuilder out = new StringBuilder();
+      HtmlSanitizer.Policy p = policy.apply(
+          HtmlStreamRenderer.create(out, Handler.DO_NOTHING),
+          new HtmlChangeListener<List<String>>() {
+            @Override
+            public void discardedTag(List<String> log, String elementName) {
+              log.add(elementName);
+            }
+
+            @Override
+            public void discardedAttributes(
+                List<String> log, String tagName, String... names) {
+              // The names alone.  The values follow in discardedAttribute.
+            }
+
+            @Override
+            public void discardedAttribute(
+                List<String> log, String tagName, String name, String value) {
+              log.add(name + "=" + value);
+            }
+          }, heard);
+      assertEquals("<svg><path class=\"user\"></path></svg>",
+          send(p, out, "class", "ad" + c + "min", "class", "user"));
+      assertEquals(Arrays.asList("class=ad" + c + "min"), heard);
+    }
+  }
+
+  @Test
+  void testANullValueFromAnEventCallerDropsOnlyItsAttribute() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("svg", "path")
+        .allowAttributes("id", "class").onElements("path").toFactory();
+    for (String name : new String[] { "class", "title", "onclick" }) {
+      assertEquals("<svg><path id=\"i\"></path></svg>",
+          events(policy, name, null, "id", "i"));
+    }
+  }
+
   private static String events(PolicyFactory policy, String... attrs) {
     StringBuilder out = new StringBuilder();
-    HtmlSanitizer.Policy p = policy.apply(
-        HtmlStreamRenderer.create(out, Handler.DO_NOTHING));
+    return send(
+        policy.apply(HtmlStreamRenderer.create(out, Handler.DO_NOTHING)),
+        out, attrs);
+  }
+
+  private static String send(
+      HtmlSanitizer.Policy p, StringBuilder out, String... attrs) {
     p.openDocument();
     p.openTag("svg", new ArrayList<>());
     p.openTag("path", new ArrayList<>(Arrays.asList(attrs)));
