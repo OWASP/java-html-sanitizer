@@ -314,6 +314,46 @@ class RepeatedPolicyTest {
         Duration.ofSeconds(20), () -> f.sanitize(html.toString())));
   }
 
+  /**
+   * Element policies run after the URL protocol guard, so the repeated check
+   * is all that stops a {@code javascript:} URL here.
+   */
+  @Test
+  void repeatedElementPolicySeesRewrittenUrl() {
+    String good = "https://good.example/";
+    String redirect = good + "go?u=";
+    ElementPolicy check = (name, attrs) -> {
+      int href = attrs.indexOf("href");
+      return href < 0 || attrs.get(href + 1).startsWith(good) ? name : null;
+    };
+    ElementPolicy unwrap = (name, attrs) -> {
+      int href = attrs.indexOf("href");
+      if (href >= 0 && attrs.get(href + 1).startsWith(redirect)) {
+        attrs.set(href + 1, attrs.get(href + 1).substring(redirect.length()));
+      }
+      return name;
+    };
+    PolicyFactory joined = links(check).and(links(unwrap)).and(links(check));
+    PolicyFactory oneBuilder = links(check, unwrap, check);
+    for (PolicyFactory policy : new PolicyFactory[] { joined, oneBuilder }) {
+      assertEquals("x", policy.sanitize(
+          "<a href=\"" + redirect + "javascript:alert(1)\">x</a>"));
+      assertEquals("x", policy.sanitize(
+          "<a href=\"" + redirect + "https://evil.example/\">x</a>"));
+      assertEquals("<a href=\"" + good + "page\">x</a>", policy.sanitize(
+          "<a href=\"" + redirect + good + "page\">x</a>"));
+    }
+  }
+
+  private static PolicyFactory links(ElementPolicy... policies) {
+    HtmlPolicyBuilder builder = new HtmlPolicyBuilder()
+        .allowUrlProtocols("https");
+    for (ElementPolicy policy : policies) {
+      builder.allowElements(policy, "a");
+    }
+    return builder.allowAttributes("href").onElements("a").toFactory();
+  }
+
   @Test
   void repeatedElementPolicySeesNameAndInPlaceChanges() {
     ElementPolicy check = (name, attrs) ->
