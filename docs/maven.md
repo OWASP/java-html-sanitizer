@@ -7,7 +7,7 @@ to the `<dependencies>` section of your `pom.xml`.
 <dependency>
     <groupId>com.googlecode.owasp-java-html-sanitizer</groupId>
     <artifactId>owasp-java-html-sanitizer</artifactId>
-    <version>20261227.1</version>
+    <version>20261228.1</version>
 </dependency>
 ```
 

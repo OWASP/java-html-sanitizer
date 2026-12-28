@@ -1,7 +1,7 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
-  * Next release
+  * Release 20261228.1
     * Behavior change: if you use the same check or cleanup both before and
       after a rewrite, for example in two factories joined with `and`, it may
       now also check the rewritten value. Before, it ran only once, at its
