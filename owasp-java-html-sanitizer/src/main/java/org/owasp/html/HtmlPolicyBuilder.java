@@ -975,22 +975,14 @@ public class HtmlPolicyBuilder {
     return guard != null && guard.trimsValue();
   }
 
-  /**
-   * Trims a value as the URL guards do, ahead of the custom policies.
-   * There is one instance, and it is not a {@code JoinableAttributePolicy},
-   * so that joining policies keeps it ahead of all of them and applies it
-   * once.
-   */
-  private static final AttributePolicy TRIM_HTML_SPACES =
-      (elementName, attributeName, value) -> Strings.stripHtmlSpaces(value);
-
   /** Puts the trimming that a custom policy relies on ahead of it. */
   private static AttributePolicy trimmingFor(
       AttributeGuardMaker guardMaker, AttributePolicy customPolicy) {
     // Without a custom policy, only the guard looks at the value.
     return guardMaker.trimsValue()
         && !AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(customPolicy)
-        ? AttributePolicy.Util.join(TRIM_HTML_SPACES, customPolicy)
+        ? AttributePolicy.Util.join(
+            JoinedAttributePolicy.TRIM_HTML_SPACES, customPolicy)
         : customPolicy;
   }
 
@@ -1362,9 +1354,18 @@ public class HtmlPolicyBuilder {
      * receive the value in order, each seeing the value after any
      * transformation by a previous policy.  A
      * {@link AttributePolicy.JoinableAttributePolicy}, such as one from
-     * {@link CssSchema#toAttributePolicy()}, runs after the ordinary ones;
-     * see {@link AttributePolicy.Util#join}.  A policy that equals an earlier
-     * one runs only once, in the place of the first.
+     * {@link CssSchema#toAttributePolicy()}, runs after the ordinary ones.
+     * <p>
+     * An ordinary policy rewrites only once, even if you give it again.  Two
+     * policies are the same if they are one object or compare equal.  Two
+     * lambda expressions with the same code are usually different policies,
+     * but Java does not guarantee that.
+     * If the value changes between uses, the sanitizer may call the policy
+     * again, possibly several times, to check the new value.  It must have
+     * no side effects and must not depend on how often it runs.  See
+     * {@link AttributePolicy.Util#join} for when a recheck rejects the value.
+     * Ordinary policies set with {@link #globally()} come after the
+     * element's own ordinary policies, so they can repeat a check too.
      * <p>
      * On a URL attribute such as {@code href} or {@code src}, the protocol
      * guard built from {@link HtmlPolicyBuilder#allowUrlProtocols} runs after
@@ -1594,12 +1595,12 @@ public class HtmlPolicyBuilder {
      */
     AttributePolicy addTo(AttributePolicy policy) {
       if (policy instanceof JoinedAttributePolicy) {
-        List<AttributePolicy> parts = new ArrayList<>(
-            ((JoinedAttributePolicy) policy).policies);
+        JoinedAttributePolicy joined = (JoinedAttributePolicy) policy;
+        List<AttributePolicy> parts = new ArrayList<>(joined.policies);
         int last = parts.size() - 1;
         if (parts.get(last) instanceof AttributeNameGuard) {
           parts.set(last, AttributePolicy.Util.join(parts.get(last), this));
-          return new JoinedAttributePolicy(parts);
+          return new JoinedAttributePolicy(parts, joined);
         }
       }
       return AttributePolicy.Util.join(policy, this);

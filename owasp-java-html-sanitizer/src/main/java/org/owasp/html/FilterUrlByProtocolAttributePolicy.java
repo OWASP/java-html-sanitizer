@@ -208,7 +208,11 @@ public class FilterUrlByProtocolAttributePolicy implements AttributePolicy {
 
   @Override
   public boolean equals(Object o) {
-    return o != null && this.getClass() == o.getClass()
+    // Subclasses may impose different checks for the same protocols.
+    if (getClass() != FilterUrlByProtocolAttributePolicy.class) {
+      return this == o;
+    }
+    return o != null && getClass() == o.getClass()
         && protocols.equals(((FilterUrlByProtocolAttributePolicy) o).protocols);
   }
 

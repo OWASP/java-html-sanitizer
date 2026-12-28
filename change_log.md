@@ -1,6 +1,61 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
+  * Next release
+    * Behavior change: if you use the same check or cleanup both before and
+      after a rewrite, for example in two factories joined with `and`, it may
+      now also check the rewritten value. Before, it ran only once, at its
+      first use. Some attributes, links, URLs in styles or elements that were
+      kept may now be dropped. An element policy then sees the element
+      without the dropped attribute. Grouping matters: if both factories have
+      the same check followed by the same rewrite, the check still applies
+      only to the original value.
+
+      An ordinary attribute or element policy, such as your own lambda or a
+      `FilterUrlByProtocolAttributePolicy`, still rewrites only once.
+      (A policy from `CssSchema.toAttributePolicy()` is not itself called
+      again, but a function that you give it to check URLs can be.) Two
+      policies are the same if they are one object or compare equal. Two
+      lambda expressions with the same code are usually different policies,
+      but Java does not guarantee that.
+      To check a changed value, the sanitizer may call a repeated policy
+      again, possibly several times. Keep it free of side effects. Its result
+      must not depend on how often it runs.
+
+      A recheck can reject the value but never rewrites it. A
+      `RuntimeException` during a recheck counts as a rejection. If the
+      policy would clean up the value and then accept the cleaned value
+      unchanged, the sanitizer drops the value. Do not rely on rechecks of a
+      policy that needs several passes to clean up a value: an unclean value
+      can get through.
+
+      If something now disappears, replace the later check with a different
+      one that accepts what the old one does and also what the rewrite
+      returns. The new check accepts those values wherever the old one was
+      used, also where no rewrite ran first: on other elements if it is set
+      with `globally()`, and when its factory is used alone or in another
+      `and`. Do this only if they are acceptable there. If the later check
+      should clean up the value again, use an unequal object there. Another
+      `FilterUrlByProtocolAttributePolicy` with the same protocols is equal,
+      so wrap it: `(e, a, v) -> filter.apply(e, a, v)`.
+
+      Do not simply remove the later check. Its factory may also be used
+      alone or in another `and`, and a check set with `globally()` also covers
+      elements that only another factory allows.
+
+      Ordinary policies set with `globally()` run after the element's own
+      ordinary policies in the same factory, so they can repeat a check too.
+      In `a.and(b)`, if only `b` allows an element, the global ones of `a`
+      still run after those of `b` for it, so the checks in `b` may miss
+      what they rewrite. If `a` rewrites an attribute globally, check the
+      result in the same global rule, after the rewrite.
+    * Two `FilterUrlByProtocolAttributePolicy` objects still compare equal if
+      they allow the same protocols. Two instances of a subclass no longer
+      do, even through `super.equals`, so both now run. Either one can reject
+      a value, and if both rewrite it, it is rewritten twice. To run only
+      one, reuse one instance, or override `equals` to compare your own
+      settings, including your own copy of the protocols, without calling
+      `super.equals`.
   * Release 20261227.1
     * A preprocessor from `withPreprocessor(...)` now also runs when you pass
       a policy from `HtmlPolicyBuilder.build(...)` or `PolicyFactory.apply(...)`

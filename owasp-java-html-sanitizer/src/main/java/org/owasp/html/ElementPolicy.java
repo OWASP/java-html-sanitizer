@@ -28,10 +28,12 @@
 package org.owasp.html;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
+import java.util.Map;
+import java.util.RandomAccess;
 
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.Immutable;
@@ -73,6 +75,27 @@ import org.owasp.html.Joinable.JoinHelper;
      * grouped by join strategy in order of first occurrence.  The guard for
      * link {@code rel} values that {@link HtmlPolicyBuilder} installs runs
      * last.
+     * <p>
+     * An ordinary policy rewrites only at its first use, even if it is given
+     * again.  Two policies are the same if they are one object or compare
+     * equal.  Two lambda expressions with the same code are usually different
+     * policies, but Java does not guarantee that.  If another policy changes the name or attributes between
+     * uses, the sanitizer may call the repeated policy again, possibly
+     * several times, to check the result.  It must have no side effects and
+     * must not depend on how often it runs.
+     * <p>
+     * A recheck can reject the element but never rewrites it.  It gives the
+     * policy a modifiable copy of the attributes, which may be a different
+     * kind of {@code List}.  A {@code RuntimeException} during a recheck
+     * counts as a rejection.  If the policy would clean up the element and
+     * then accept the cleaned element unchanged, the recheck rejects it.  To
+     * have it clean up the element again instead, pass an unequal object for
+     * the second use.
+     * <p>
+     * If the policy would change or reject even its own result, the recheck
+     * keeps the element as it is.  So do not rely on rechecks of a policy
+     * that needs several passes to clean up an element: an unclean element
+     * can get through.
      */
     public static final ElementPolicy join(ElementPolicy... policies) {
       PolicyJoiner joiner = new PolicyJoiner();
@@ -94,16 +117,17 @@ import org.owasp.html.Joinable.JoinHelper;
       }
 
       @Override
-      Optional<List<ElementPolicy>> split(ElementPolicy x) {
-        if (x instanceof JoinedElementPolicy) {
-          return Optional.of(((JoinedElementPolicy) x).policies);
-        }
-        return Optional.empty();
+      @Nullable JoinedElementPolicy split(ElementPolicy x) {
+        return x instanceof JoinedElementPolicy
+            ? (JoinedElementPolicy) x : null;
       }
 
       @Override
-      ElementPolicy rejoin(Set<? extends ElementPolicy> xs) {
-        return new JoinedElementPolicy(xs);
+      ElementPolicy rejoin(
+          List<ElementPolicy> policies, int ordinaryStart, int ordinaryEnd,
+          @Nullable RecheckTable[] tables) {
+        return new JoinedElementPolicy(
+            policies, ordinaryStart, ordinaryEnd, tables);
       }
     }
   }
@@ -132,21 +156,78 @@ import org.owasp.html.Joinable.JoinHelper;
 }
 
 @Immutable
-final class JoinedElementPolicy implements ElementPolicy {
-  final List<ElementPolicy> policies;
-
-  JoinedElementPolicy(Iterable<? extends ElementPolicy> policies) {
-    List<ElementPolicy> builder = new ArrayList<>();
-	policies.forEach(builder::add);
-    this.policies = Collections.unmodifiableList(builder);
+final class JoinedElementPolicy extends JoinedPolicies<ElementPolicy>
+    implements ElementPolicy {
+  JoinedElementPolicy(
+      List<ElementPolicy> policies, int ordinaryStart, int ordinaryEnd,
+      @Nullable RecheckTable[] tables) {
+    super(policies, ordinaryStart, ordinaryEnd, tables);
   }
 
   public @Nullable String apply(String elementName, List<String> attrs) {
-    String filteredElementName = elementName;
-    for (ElementPolicy part : policies) {
-      filteredElementName = part.apply(filteredElementName, attrs);
-      if (filteredElementName == null) { break; }
+    String name = elementName;
+    if (!needsRechecks) {
+      for (ElementPolicy part : policies) {
+        name = part.apply(name, attrs);
+        if (name == null) { break; }
+      }
+      return name;
     }
-    return filteredElementName;
+
+    boolean randomAccess = attrs instanceof RandomAccess;
+    int lastChange = -1;
+    for (int i = 0; i < ordinaryEnd; ++i) {
+      String before = name;
+      List<String> snapshot = new ArrayList<>(attrs);
+      name = policies.get(i).apply(before, attrs);
+      if (name == null) { return null; }
+      // A later policy can observe even a change in order or duplicates.
+      if (!name.equals(before) || !snapshot.equals(attrs)) {
+        if (!recheck(lastChange, i,
+            p -> accepts(p, before, snapshot, randomAccess))) {
+          return null;
+        }
+        lastChange = i;
+      }
+    }
+    String result = name;
+    if (!recheck(lastChange, ordinaryEnd,
+        p -> accepts(p, result, attrs, randomAccess))) {
+      return null;
+    }
+    for (int i = ordinaryEnd; i < policies.size() && name != null; ++i) {
+      name = policies.get(i).apply(name, attrs);
+    }
+    return name;
+  }
+
+  private static boolean accepts(
+      ElementPolicy p, String name, List<String> attrs, boolean randomAccess) {
+    List<String> trial = randomAccess
+        ? new ArrayList<>(attrs) : new LinkedList<>(attrs);
+    try {
+      String w = p.apply(name, trial);
+      if (w == null) { return false; }
+      if (w.equals(name) && trial.equals(attrs)) { return true; }
+      Map<String, String> values = firstValues(trial);
+      if (w.equals(name) && values.equals(firstValues(attrs))) { return true; }
+      String again = p.apply(w, trial);
+      return !w.equals(again) || !values.equals(firstValues(trial));
+    } catch (RuntimeException ex) {
+      return false;
+    }
+  }
+
+  // Only the first value of each name counts when deciding whether a
+  // policy would correct the element. Attribute order does not matter.
+  private static Map<String, String> firstValues(List<String> attrs) {
+    Map<String, String> values = new HashMap<>();
+    for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
+      String name = it.next();
+      if (!it.hasNext()) { break; }
+      String value = it.next();
+      if (!values.containsKey(name)) { values.put(name, value); }
+    }
+    return values;
   }
 }
