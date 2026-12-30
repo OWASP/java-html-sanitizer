@@ -1,7 +1,7 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
-  * Next release
+  * Release 20261230.1
     * Behavior change: URLs and CSS that your own `ElementPolicy` takes from the
       attributes of an element are now checked. An element policy runs after the
       attribute policies, so a `javascript:` URL that it copied from `title` to
