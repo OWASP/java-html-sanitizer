@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -272,6 +273,32 @@ public final class HtmlChangeReporter<T> {
           && ((OpenTagOutputPolicy) policy).hasOpenHtmlOutputList();
     }
 
+    public boolean isTextDisallowedHere() {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy)
+              .isTextDisallowedHere();
+    }
+
+    public boolean endsAnElementWithHiddenText(String elementName) {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy)
+              .endsAnElementWithHiddenText(elementName);
+    }
+
+    public void openDroppedTagAgain(
+        String elementName, boolean hideText, boolean suppressContent) {
+      if (policy instanceof OpenTagOutputPolicy) {
+        ((OpenTagOutputPolicy) policy).openDroppedTagAgain(
+            elementName, hideText, suppressContent);
+      }
+    }
+
+    public void closeOutputEndedByAnother() {
+      if (policy instanceof OpenTagOutputPolicy) {
+        ((OpenTagOutputPolicy) policy).closeOutputEndedByAnother();
+      }
+    }
+
     public int outputNestingDepth() {
       return policy instanceof OpenTagOutputPolicy
           ? ((OpenTagOutputPolicy) policy).outputNestingDepth() : 0;
@@ -280,6 +307,78 @@ public final class HtmlChangeReporter<T> {
     public @Nullable String outputContainerElementName() {
       return policy instanceof OpenTagOutputPolicy
           ? ((OpenTagOutputPolicy) policy).outputContainerElementName() : null;
+    }
+
+    public boolean keepsElementAsItself(String elementName) {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).keepsElementAsItself(elementName);
+    }
+
+    public boolean keepsElementWithoutAttributes(String elementName) {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).keepsElementWithoutAttributes(
+              elementName);
+    }
+
+    public @Nullable String plainOutputName(String elementName) {
+      return policy instanceof OpenTagOutputPolicy
+          ? ((OpenTagOutputPolicy) policy).plainOutputName(elementName) : null;
+    }
+
+    public boolean itemCouldEndOneAroundTheOutput() {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).itemCouldEndOneAroundTheOutput();
+    }
+
+    public boolean innermostOutputElementMayBeForeign() {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy)
+              .innermostOutputElementMayBeForeign();
+    }
+
+    public @Nullable String outputNameForStartTag(
+        String elementName, List<String> attrs) {
+      return policy instanceof OpenTagOutputPolicy
+          ? ((OpenTagOutputPolicy) policy).outputNameForStartTag(
+              elementName, attrs)
+          : null;
+    }
+
+    public boolean startTagIsForeignInOutput(
+        String elementName, List<String> attrs) {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).startTagIsForeignInOutput(
+              elementName, attrs);
+    }
+
+    public boolean keepsStartTag(String elementName, List<String> attrs) {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).keepsStartTag(elementName, attrs);
+    }
+
+    public boolean isListClosedOnlyInOutput() {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).isListClosedOnlyInOutput();
+    }
+
+    public boolean isDirectlyInCell() {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).isDirectlyInCell();
+    }
+
+    public boolean hasOpenOutputTablePart() {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).hasOpenOutputTablePart();
+    }
+
+    public boolean hasOpenHtmlOutputTemplate() {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).hasOpenHtmlOutputTemplate();
+    }
+
+    public boolean hasCustomElementPolicy(String elementName) {
+      return policy instanceof OpenTagOutputPolicy
+          && ((OpenTagOutputPolicy) policy).hasCustomElementPolicy(elementName);
     }
 
     public boolean supportsPushedOutTableOperations() {
@@ -471,7 +570,9 @@ public final class HtmlChangeReporter<T> {
     }
 
     public void openTag(String elementName, List<String> attrs) {
-      openTag(elementName, attrs, OpenTagMode.NORMAL);
+      openTag(
+          elementName, TagBalancingHtmlStreamEventReceiver.changeable(attrs),
+          OpenTagMode.NORMAL);
     }
 
     public void openTagWithoutOutput(
@@ -697,21 +798,29 @@ public final class HtmlChangeReporter<T> {
      * a hash map keeps such a bucket ordered, and fast to search, only when
      * its keys are {@link Comparable}, as strings are and lists are not.
      */
-    private @Nullable Map<String, Map<String, PairsWithOneNameAndValue>>
-        pairsByNameAndValue;
+    private @Nullable Map<String, Map<String, PairGroup>> pairsByNameAndValue;
+    /**
+     * The input pairs grouped by name alone, for {@link #markFirstEmitted} and
+     * {@link #attributeLeftOff}, which are called for each attribute that
+     * comes out.  Built and dropped as {@link #pairsByNameAndValue} is.
+     */
+    private @Nullable Map<String, PairGroup> pairsByName;
 
     /**
-     * At or below this many input pairs, {@link #discardedAttribute} scans
-     * rather than building {@link #pairsByNameAndValue}.
+     * At or below this many input pairs, a pair is found by scanning rather
+     * than by building an index.
      */
     private static final int SCAN_LIMIT = 16;
 
-    /** The indices of the input pairs with one name and value, in order. */
-    private static final class PairsWithOneNameAndValue {
+    /** The indices of the input pairs with one name, or name and value. */
+    private static final class PairGroup {
+      /** In input order. */
       int[] pairs = new int[2];
       int size;
       /** Every pair before this position is rejected or emitted. */
       int cursor;
+      /** No pair before this position is emitted.  Kept by name only. */
+      int emittedCursor;
 
       void add(int pair) {
         if (size == pairs.length) {
@@ -746,6 +855,7 @@ public final class HtmlChangeReporter<T> {
     /** Starts accounting for the attributes on one input start tag. */
     void expectAttributes(List<String> attrs) {
       pairsByNameAndValue = null;
+      pairsByName = null;
       expectedAttrs.clear();
       expectedAttrs.addAll(attrs);
       rejectedAttrs.clear();
@@ -760,6 +870,7 @@ public final class HtmlChangeReporter<T> {
 
     void restoreAttributeAccounting(AttributeAccounting saved) {
       pairsByNameAndValue = null;
+      pairsByName = null;
       expectedAttrs.clear();
       expectedAttrs.addAll(saved.expectedAttrs);
       rejectedAttrs.clear();
@@ -784,22 +895,60 @@ public final class HtmlChangeReporter<T> {
      * added is reported as the renderer received it.
      */
     void attributeLeftOff(String name, String value) {
-      for (int i = 0, n = expectedAttrs.size() / 2; i < n; ++i) {
-        if (emittedAttrs.get(i) && name.equals(expectedAttrs.get(i * 2))) {
-          emittedAttrs.clear(i);
-          if (pairsByNameAndValue != null) {
-            // Pair i can be rejected again, so its group's cursor goes back
-            // to it.
-            PairsWithOneNameAndValue group = pairsByNameAndValue.get(name)
-                .get(expectedAttrs.get(i * 2 + 1));
-            int pos = Arrays.binarySearch(group.pairs, 0, group.size, i);
-            group.cursor = Math.min(group.cursor, pos);
+      int i = clearFirstEmitted(name);
+      if (i < 0) {
+        addedThenLeftOffAttrs.add(name);
+        addedThenLeftOffAttrs.add(value);
+      } else if (pairsByNameAndValue != null) {
+        // Pair i can be rejected again, so its group's cursor goes back
+        // to it.
+        PairGroup group = pairsByNameAndValue.get(name)
+            .get(expectedAttrs.get(i * 2 + 1));
+        int pos = Arrays.binarySearch(group.pairs, 0, group.size, i);
+        group.cursor = Math.min(group.cursor, pos);
+      }
+    }
+
+    /**
+     * Marks the first emitted input pair with this name as not emitted.
+     *
+     * @return the pair, or -1 if there is none.
+     */
+    private int clearFirstEmitted(String name) {
+      int n = expectedAttrs.size() / 2;
+      if (n <= SCAN_LIMIT) {
+        for (int i = 0; i < n; ++i) {
+          if (emittedAttrs.get(i) && name.equals(expectedAttrs.get(i * 2))) {
+            emittedAttrs.clear(i);
+            return i;
           }
-          return;
+        }
+        return -1;
+      }
+      PairGroup group = pairsNamed(name);
+      if (group == null) { return -1; }
+      while (group.emittedCursor < group.size) {
+        int pos = group.emittedCursor++;
+        int i = group.pairs[pos];
+        if (emittedAttrs.get(i)) {
+          emittedAttrs.clear(i);
+          group.cursor = Math.min(group.cursor, pos);
+          return i;
         }
       }
-      addedThenLeftOffAttrs.add(name);
-      addedThenLeftOffAttrs.add(value);
+      return -1;
+    }
+
+    /** The group of {@link #pairsByName} for a name, or null if none. */
+    private @Nullable PairGroup pairsNamed(String name) {
+      if (pairsByName == null) {
+        pairsByName = new HashMap<>();
+        for (int i = 0, n = expectedAttrs.size() / 2; i < n; ++i) {
+          pairsByName.computeIfAbsent(
+              expectedAttrs.get(i * 2), k -> new PairGroup()).add(i);
+        }
+      }
+      return pairsByName.get(name);
     }
 
     /**
@@ -825,24 +974,21 @@ public final class HtmlChangeReporter<T> {
         for (int i = 0; i < n; ++i) {
           String pairName = expectedAttrs.get(i * 2);
           String pairValue = expectedAttrs.get(i * 2 + 1);
-          Map<String, PairsWithOneNameAndValue> byValue =
-              pairsByNameAndValue.get(pairName);
+          Map<String, PairGroup> byValue = pairsByNameAndValue.get(pairName);
           if (byValue == null) {
             byValue = new HashMap<>();
             pairsByNameAndValue.put(pairName, byValue);
           }
-          PairsWithOneNameAndValue group = byValue.get(pairValue);
+          PairGroup group = byValue.get(pairValue);
           if (group == null) {
-            group = new PairsWithOneNameAndValue();
+            group = new PairGroup();
             byValue.put(pairValue, group);
           }
           group.add(i);
         }
       }
-      Map<String, PairsWithOneNameAndValue> byValue =
-          pairsByNameAndValue.get(name);
-      PairsWithOneNameAndValue group =
-          byValue != null ? byValue.get(value) : null;
+      Map<String, PairGroup> byValue = pairsByNameAndValue.get(name);
+      PairGroup group = byValue != null ? byValue.get(value) : null;
       if (group == null) { return; }
       // While the group exists, rejected marks are only added, and emitted
       // marks are only removed by attributeLeftOff, which moves the cursor
@@ -883,6 +1029,7 @@ public final class HtmlChangeReporter<T> {
 
     void clearExpectedAttributes() {
       pairsByNameAndValue = null;
+      pairsByName = null;
       expectedAttrs.clear();
       rejectedAttrs.clear();
       emittedAttrs.clear();
@@ -910,23 +1057,57 @@ public final class HtmlChangeReporter<T> {
     @Override
     public void openTag(String elementName, List<String> attrs) {
       openedElementName = elementName;
-      for (int i = 0, n = attrs.size(); i < n; i += 2) {
+      for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
         // Accounts for one copy of the name, so repeats the policy dropped
         // stay behind to be reported.
-        markFirstEmitted(attrs.get(i));
+        String name = it.next();
+        if (!markFirstEmitted(name)) {
+          // An element policy may add a name in upper case.
+          String rendered = HtmlLexer.canonicalAttributeName(name);
+          if (!rendered.equals(name)
+              && HtmlStreamRenderer.isValidHtmlName(rendered)) {
+            markFirstEmitted(rendered);
+          }
+        }
+        if (it.hasNext()) { it.next(); }  // Skip the value.
       }
       underlying.openTag(elementName, attrs);
     }
 
-    /** Accounts for the first eligible input copy of an emitted name. */
-    private void markFirstEmitted(String name) {
-      for (int i = 0, n = expectedAttrs.size() / 2; i < n; ++i) {
-        if (!rejectedAttrs.get(i) && !emittedAttrs.get(i)
-            && name.equals(expectedAttrs.get(i * 2))) {
+    /**
+     * Accounts for the first eligible input copy of an emitted name.
+     *
+     * @return false if the tag has no attribute of that name.
+     */
+    private boolean markFirstEmitted(String name) {
+      int n = expectedAttrs.size() / 2;
+      if (n <= SCAN_LIMIT) {
+        boolean named = false;
+        for (int i = 0; i < n; ++i) {
+          if (name.equals(expectedAttrs.get(i * 2))) {
+            named = true;
+            if (!rejectedAttrs.get(i) && !emittedAttrs.get(i)) {
+              emittedAttrs.set(i);
+              break;
+            }
+          }
+        }
+        return named;
+      }
+      PairGroup group = pairsNamed(name);
+      if (group == null) { return false; }
+      // A cursor goes back only when the renderer leaves an attribute off,
+      // which it does after every attribute of the tag was marked here.
+      while (group.cursor < group.size) {
+        int pos = group.cursor++;
+        int i = group.pairs[pos];
+        if (!rejectedAttrs.get(i) && !emittedAttrs.get(i)) {
           emittedAttrs.set(i);
-          return;
+          group.emittedCursor = Math.min(group.emittedCursor, pos);
+          break;
         }
       }
+      return true;
     }
   }
 }

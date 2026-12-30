@@ -43,6 +43,14 @@ package org.owasp.html;
  * </pre>
  *
  * <p>
+ * Put the output in a {@code <div>} of its own, and do not put that in a
+ * {@code <p>}.  Without the {@code <div>}, even safe output can end an element
+ * of the page around it.  An {@code <a>} in the output, as {@link #LINKS}
+ * allows, ends an {@code <a>} of the page even if you use the {@code <div>}.
+ * The README has more on this under "Where to put the output".
+ * </p>
+ *
+ * <p>
  * For more fine-grained control over sanitization, use
  * {@link HtmlPolicyBuilder}.
  * </p>
@@ -129,7 +137,11 @@ public final class Sanitizers {
   };
 
   /**
-   * Allows common table elements.
+   * Allows common table elements.  Rows, cells and other parts only come out
+   * inside a table of the output, so they cannot end a table cell of the page
+   * around it.  If the HTML has them without a table, they get one.  A
+   * {@code caption}, {@code colgroup} or {@code col} that would come out
+   * directly in a cell is left out, but not its text.
    */
   public static final PolicyFactory TABLES = new HtmlPolicyBuilder()
     .allowStandardUrlProtocols()

@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import javax.annotation.Nullable;
 
@@ -70,6 +71,12 @@ final class PresentationAttributePolicy extends PolicyGuard
 
   PresentationAttributePolicy(AttributePolicy urlPolicy) {
     this.urlPolicy = urlPolicy;
+  }
+
+  /** The same with a change to the policy that it has for URLs. */
+  PresentationAttributePolicy withUrlPolicy(
+      UnaryOperator<AttributePolicy> change) {
+    return new PresentationAttributePolicy(change.apply(urlPolicy));
   }
 
   public @Nullable String apply(

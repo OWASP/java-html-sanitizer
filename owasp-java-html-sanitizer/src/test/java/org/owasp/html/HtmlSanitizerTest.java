@@ -1470,7 +1470,7 @@ class HtmlSanitizerTest {
   @Test
   void testAllowedAttributes() {
     assertEquals(
-            "<div __foo=\"__foo\" __bar=\"foo\" foo-bar=\"foo-bar\"></div>",
+            "<div __foo=\"\" __bar=\"foo\" foo-bar=\"\"></div>",
             sanitize("<div __foo __bar=\"foo\" foo-bar></div>"));
   }
 
@@ -2833,7 +2833,7 @@ class HtmlSanitizerTest {
 
     // "</" and a non-letter.
     assertEquals("<p>z</p>", p.sanitize("<p></>z"));
-    assertEquals("<p x=\"x\">y</p>", p.sanitize("<p x></\"<p>y</p>"));
+    assertEquals("<p x=\"\">y</p>", p.sanitize("<p x></\"<p>y</p>"));
     assertEquals("<b>xy</b>", p.sanitize("<b>x</ b>y"));
     assertEquals("a&lt;/", p.sanitize("a</"));
   }
@@ -3799,6 +3799,8 @@ class HtmlSanitizerTest {
     String cell = "<table><tbody><tr><td>";
     String endCell = "</td></tr></tbody></table>";
     String svgCell = "<svg><td><p></p></td></svg>";
+    // The p ends the SVG cell, whose end tag would close the HTML cell.
+    String svgCellOut = "<svg><td></td><p></p></svg>";
     String[][] cases = {
         // The template closes early, and two nested forms follow it there.
         {
@@ -3810,7 +3812,7 @@ class HtmlSanitizerTest {
         // The end tag of an SVG cell closed the cell that the table is in.
         {
           "<table><td><table><td>" + svgCell + a + "<object><table>",
-          cell + cell + svgCell + a + "<object></object></a>" + endCell
+          cell + cell + svgCellOut + a + "<object></object></a>" + endCell
           + endCell,
         },
         {
@@ -3821,22 +3823,22 @@ class HtmlSanitizerTest {
         // The text pushed out of the table does not bring the table back.
         {
           a + "<table><td>" + svgCell + "<object><table>x<tr>",
-          a + cell + svgCell + "<object>x</object>" + endCell + "</a>",
+          a + cell + svgCellOut + "<object>x</object>" + endCell + "</a>",
         },
         // A browser reads the table in the noframes as text.
         {
           "<table><td>" + a + "<table><td>" + svgCell
           + "<noframes><table></table></noframes><object><object><table>",
-          cell + a + cell + svgCell
+          cell + a + cell + svgCellOut
           + "<noframes><table></table></noframes>"
           + "<object><object></object></object>" + endCell + "</a>" + endCell,
         },
-        // So did a col, in what the output has as a MathML template.
+        // A col is left out in what the output has as a MathML template.
         {
           "<table><td><table><td><math><template><i></i><col>" + a
           + "<object><table>",
-          cell + cell + "<math><template><i></i><col />" + a
-          + "<object></object></a></template></math>" + endCell + endCell,
+          cell + cell + "<math><template></template><i></i>" + a
+          + "<object></object></a></math>" + endCell + endCell,
         },
         // Such an end tag pops the object between the two cells.
         {
@@ -3926,7 +3928,7 @@ class HtmlSanitizerTest {
         },
         {
           "<table><td><template><col></template>" + a + "<marquee><table>",
-          cell + "<col />" + a + "<marquee></marquee></a>" + endCell,
+          cell + a + "<marquee><table></table></marquee></a>" + endCell,
         },
         {
           a + "<marquee><table><td>x",
@@ -4411,7 +4413,7 @@ class HtmlSanitizerTest {
         },
         {
           "<svg></tr><form><b></b><form>x</form></form>",
-          "<svg><form><b></b></form><form>x</form></svg>",
+          "<svg><form></form><b></b><form>x</form></svg>",
         },
         // Once the foreign root is closed the output is HTML again, and the
         // pointer rule applies: the second form is ignored.
@@ -6812,8 +6814,8 @@ class HtmlSanitizerTest {
   void testStrayEndTagLeavesForeignContentContextUnknown() {
     PolicyFactory p = foreignContentPolicy();
     assertEquals(
-        "<math><mrow><svg><foreignObject><div></div></foreignObject></svg>"
-        + "</mrow></math>",
+        "<math><mrow><svg><foreignObject></foreignObject></svg></mrow>"
+        + "<div></div></math>",
         p.sanitize(
             "<math><mrow></foo><svg><foreignObject><div></div>"
             + "</foreignObject><object/>hidden"));
@@ -8189,7 +8191,7 @@ class HtmlSanitizerTest {
         "<ul><li><label><svg><ul><li><svg></svg><style>&lt;/ul&gt;</style>"
         + "</li></ul></svg></label></li></ul>");
 
-    // The reduced li/option residual from #494 stays nested on both passes.
+    // An open option does not keep an item open, so a browser closes the item.
     PolicyFactory itemsAndOptions = new HtmlPolicyBuilder()
         .allowElements("li", "option")
         .allowWithoutAttributes("li", "option")
@@ -8197,7 +8199,7 @@ class HtmlSanitizerTest {
     assertRoundTripAndBalanced(
         itemsAndOptions,
         "<ul><option></select><strong><textArea><li>",
-        "<li><option></option><li></li></li>");
+        "<li><option></option></li><li></li>");
   }
 
   /**
@@ -8268,21 +8270,16 @@ class HtmlSanitizerTest {
     assertRoundTripAndBalanced(
         noTemplateText, "<template><caption>TEXT</caption></template>",
         "<table><caption>TEXT</caption></table>");
-    // A part under a template inside an open table keeps the shape it has
-    // without this change: the template still bounds table scope, so the
-    // part stays in the cell and the next pass moves it, as it does on its
-    // own.  Closing that scope belongs with the other five scans that read
-    // it, not with this rule.
-    String[] inCell = {
-        "<table><tr><td><template><caption>x",
-        "<table><tbody><template><colgroup>x",
-    };
-    for (String c : inCell) {
-      assertEquals(
-          Sanitizers.TABLES.sanitize(c.replace("<template>", "")),
-          Sanitizers.TABLES.sanitize(
-              Sanitizers.TABLES.sanitize(c)),
-          c);
+    // In a cell the part would end the cell, which may be one of the page, so
+    // it is left out.  Its text stays.
+    for (String part : new String[] {"caption", "colgroup", "col"}) {
+      for (String cell : new String[] {"td", "th"}) {
+        assertRoundTripAndBalanced(
+            Sanitizers.TABLES,
+            "<table><tr><" + cell + ">a<template><" + part + ">b</template>c",
+            "<table><tbody><tr><" + cell + ">abc</" + cell
+            + "></tr></tbody></table>");
+      }
     }
     // The template's place is judged in the output: under a container the
     // policy drops, the caption gets its table there.  A formatting

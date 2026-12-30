@@ -56,8 +56,9 @@ public final class HtmlSanitizer {
     /**
      * Called when an HTML tag like {@code <foo bar=baz>} is seen in the input.
      *
-     * @param elementName a normalized (lower-case for non-namespaced names)
-     *     element name.
+     * @param elementName a normalized element name: in lower case, except for
+     *     names with a colon and some names of SVG and MathML such as
+     *     {@code foreignObject}, which can have capitals.
      * @param attrs a list of alternating attribute name and value pairs.
      *     For efficiency, this list may be mutated by this during this method
      *     call, but ownership reverts to the caller on method exit.
@@ -74,8 +75,9 @@ public final class HtmlSanitizer {
      * {@code <path/>} where browsers honor the self-closing flag: on
      * {@code <svg/>} and {@code <math/>}, and on most tags inside them.
      *
-     * @param elementName a normalized (lower-case for non-namespaced names)
-     *     element name.
+     * @param elementName a normalized element name: in lower case, except for
+     *     names with a colon and some names of SVG and MathML such as
+     *     {@code foreignObject}, which can have capitals.
      */
     void closeTag(String elementName);
 
@@ -183,6 +185,14 @@ public final class HtmlSanitizer {
               // whole, so there is nothing to close.
               break;
             }
+            if ("br".equals(elementName)) {
+              // Browsers read </br> as <br> without attributes.  In SVG and
+              // MathML either one first ends the foreign content.
+              List<String> noAttrs = new LinkedList<>();
+              foreignContent.processStartTag(elementName, noAttrs, false);
+              receiver.openTag(elementName, noAttrs);
+              break;
+            }
             receiver.closeTag(elementName);
             foreignContent.processEndTag(elementName);
           } else {
@@ -198,7 +208,7 @@ public final class HtmlSanitizer {
                 case ATTRNAME:
                   if (!attrsReadyForName) {
                     // Last attribute added was valueless.
-                    attrs.add(attrs.getLast());
+                    attrs.add(valueOfBareAttribute(attrs.getLast()));
                   } else {
                     attrsReadyForName = false;
                   }
@@ -228,7 +238,7 @@ public final class HtmlSanitizer {
               break;
             }
             if (!attrsReadyForName) {
-              attrs.add(attrs.getLast());
+              attrs.add(valueOfBareAttribute(attrs.getLast()));
             }
             String elementName = HtmlLexer.canonicalElementName(
                 htmlContent.substring(token.start + 1, token.end));
@@ -1256,7 +1266,7 @@ public final class HtmlSanitizer {
         && Strings.regionMatchesIgnoreCase(a, 0, b, 0, length);
   }
 
-  private static boolean breaksOutOfForeignContent(
+  static boolean breaksOutOfForeignContent(
       String canonElementName, List<String> attrs) {
     if (FOREIGN_CONTENT_BREAKOUT_ELEMENT_NAMES.contains(canonElementName)) {
       return true;
@@ -1365,6 +1375,44 @@ public final class HtmlSanitizer {
   /** Those names, for the tag balancer, which follows Chrome as this does. */
   static Set<String> ambiguouslySpecialHtmlElementNames() {
     return AMBIGUOUSLY_SPECIAL_HTML_ELEMENT_NAMES;
+  }
+
+  /**
+   * Whether an open HTML element ends a browser's search for the item that a
+   * {@code li}, {@code dt} or {@code dd} start tag closes.
+   */
+  static boolean boundsListItemSearch(String elementName) {
+    return isSurelySpecial(elementName)
+        && !"address".equals(elementName)
+        && !"div".equals(elementName)
+        && !"p".equals(elementName);
+  }
+
+  /** Whether every browser has the HTML element in its special category. */
+  static boolean isSurelySpecial(String elementName) {
+    return SPECIAL_HTML_ELEMENT_NAMES.contains(elementName)
+        && !AMBIGUOUSLY_SPECIAL_HTML_ELEMENT_NAMES.contains(elementName);
+  }
+
+  /**
+   * Whether an SVG or MathML element of this name can be an integration point,
+   * in which a browser reads HTML and which bounds its searches of the stack.
+   */
+  static boolean isIntegrationPointName(String elementName) {
+    return MATHML_TEXT_INTEGRATION_POINT_NAMES.contains(elementName)
+        || "annotation-xml".equals(elementName)
+        || "desc".equals(elementName)
+        || "title".equals(elementName)
+        || asciiEqualsIgnoreCase("foreignObject", elementName);
+  }
+
+  /** Whether an element of SVG, or else of MathML, is an integration point. */
+  static boolean isIntegrationPoint(
+      String elementName, boolean isSvg, List<String> attrs) {
+    return isHtmlIntegrationPoint(
+            elementName, isSvg ? Namespace.SVG : Namespace.MATHML, attrs)
+        || (!isSvg
+            && MATHML_TEXT_INTEGRATION_POINT_NAMES.contains(elementName));
   }
 
   /** Start tags whose HTML stack effect this bounded tracker cannot derive. */
@@ -1486,4 +1534,29 @@ public final class HtmlSanitizer {
     balancer.setNestingLimit(256);
     return preprocessor.wrap(balancer);
   }
+
+  /**
+   * The value of an attribute that has none in the HTML.  Browsers take it to
+   * be empty.  For one that is on whenever it is there, that is the same as
+   * its name, which policies have always been given.
+   */
+  private static String valueOfBareAttribute(String canonicalName) {
+    return ON_OFF_ATTRIBUTES.contains(canonicalName) ? canonicalName : "";
+  }
+
+  private static final Set<String> ON_OFF_ATTRIBUTES = j8().setOf(
+      "adauctionheaders", "allowfullscreen", "allowpaymentrequest",
+      "allowusermedia", "alpha", "async", "autofocus", "autopictureinpicture",
+      "autoplay", "browsingtopics", "checked", "compact", "controls",
+      "credentialless", "declare", "default", "defer", "disabled",
+      "disablepictureinpicture", "disableremoteplayback", "formnovalidate",
+      "headingreset", "hidden", "incremental", "inert", "ismap", "itemscope",
+      "loop", "mozallowfullscreen", "multiple", "muted", "nohref", "nomodule",
+      "noresize", "noshade", "novalidate", "nowrap", "open", "playsinline",
+      "pubdate", "readonly", "required", "reversed", "scoped", "seamless",
+      "selected", "shadowrootclonable", "shadowrootcustomelementregistry",
+      "shadowrootdelegatesfocus", "shadowrootserializable",
+      "sharedstoragewritable", "sortable", "switch", "truespeed",
+      "typemustmatch", "webkit-playsinline", "webkitallowfullscreen",
+      "webkitdirectory");
 }

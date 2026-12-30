@@ -149,9 +149,9 @@ class StylingPolicyTest {
     assertSanitizedCss(
         "font-family:'evil'",
         "font-family: 3execute evil");
-    // An empty name really is empty, so it drops and leaves the separators.
+    // An empty name drops, with the separator that a browser would trip on.
     assertSanitizedCss(
-        "font-family:'Arial Bold' , , , 'Helvetica' , sans-serif",
+        "font-family:'Arial Bold' , 'Helvetica' , sans-serif",
         "font-family: 'Arial Bold',,\"\",Helvetica,sans-serif");
     assertSanitizedCss(
         "font:'ChalkboardSE-Light' , 'Helvetica' , monospace",

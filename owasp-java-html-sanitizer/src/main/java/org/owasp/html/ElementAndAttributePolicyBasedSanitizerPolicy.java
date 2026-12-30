@@ -35,6 +35,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import javax.annotation.Nullable;
@@ -58,6 +59,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
                HtmlChangeReporter.DroppedTextSource,
                HtmlChangeReporter.DiscardedAttributeSource {
   private static final HtmlElementTables METADATA = HtmlElementTables.get();
+  /**
+   * Twice the nesting limit of {@link HtmlSanitizer}.  Only a caller that uses
+   * the policy without it can have more elements open in the output.
+   */
+  private static final int MAX_DEPTH_TO_END_OUTPUT = 512;
   final Map<String, ElementAndAttributePolicies> elAndAttrPolicies;
   final Set<String> allowedTextContainers;
   /**
@@ -162,6 +168,11 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private final IntVector emittedOutputEntries = new IntVector();
   /**
+   * The identity of each of them in {@link #outputForeignContent}, or 0 if it
+   * did not track the element.
+   */
+  private final IntVector emittedOutputSerials = new IntVector();
+  /**
    * Indices into {@link #openElementStack} of the output names that bound
    * the scope a form start is judged in: table, caption, select, td,
    * template and th, innermost last.  {@link #formStartTagUsesTableRules}
@@ -198,12 +209,75 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   private final IntVector htmlTemplateOutputEntries = new IntVector();
   /** The same for selects that are HTML elements. */
   private final IntVector htmlSelectOutputEntries = new IntVector();
+  /**
+   * The same for what decides whether a start tag ends an open item, button,
+   * ruby part or heading: what it can end, and what bounds the search.  The
+   * innermost entry decides.  Here and below, an {@code svg} or {@code math}
+   * root and the tags of the document are left out, since a browser has closed
+   * or ignored them.  See {@link #isOpenOnlyInOutput}.
+   */
+  private final IntVector itemScopeOutputEntries = new IntVector();
+  /** The same for a button. */
+  private final IntVector buttonScopeOutputEntries = new IntVector();
+  /** The same for a link. */
+  private final IntVector linkScopeOutputEntries = new IntVector();
+  /** The same for a nobr. */
+  private final IntVector nobrScopeOutputEntries = new IntVector();
+  /** The same for a part of a ruby. */
+  private final IntVector rubyScopeOutputEntries = new IntVector();
+  /**
+   * The same for a paragraph.  Another element whose start tag ended the one
+   * around it already bounds the search too.
+   */
+  private final IntVector paragraphScopeOutputEntries = new IntVector();
+  /** The same for a heading: these without the paragraphs. */
+  private final IntVector headingScopeOutputEntries = new IntVector();
+  /** The same for any element. */
+  private final IntVector contentOutputEntries = new IntVector();
+  /** Those of them that are neither formatting nor special in a browser. */
+  private final IntVector ordinaryOutputEntries = new IntVector();
+  /** Those of them that are special only in some browsers. */
+  private final IntVector dialogOutputEntries = new IntVector();
+  /**
+   * The same for tables that are HTML elements, and what a table can be in
+   * inside another one.
+   */
+  private final IntVector tableOrCellOutputEntries = new IntVector();
+  /** Parts of a table with no table around, which a browser ignores. */
+  private final IntVector partWithoutTableOutputEntries = new IntVector();
+  /**
+   * The same for elements of SVG and MathML other than roots and integration
+   * points, and for HTML elements that have the name of one.
+   */
+  private final IntVector foreignContentOutputEntries = new IntVector();
+  /** The same for lists. */
+  private final IntVector listOutputEntries = new IntVector();
+  /**
+   * The outermost element, if any, that the end tag of an {@code svg} or
+   * {@code math} in it has ended in a browser, but not in the output.
+   */
+  private final IntVector endedByAnotherOutputEntries = new IntVector();
+  /** Dropped elements that hide their text, except for the innermost entry. */
+  private final IntVector hiddenTextEntries = new IntVector();
   /** Every index of entries on {@link #openElementStack}. */
   private final IntVector[] outputEntryIndexes = {
     emittedOutputEntries, tableScopeOutputEntries, formScopeOutputEntries,
     tablePartOutputEntries, markerOutputEntries, foreignRootOutputEntries,
     formattingOutputEntries, formOutputEntries, templateOutputEntries,
     htmlTemplateOutputEntries, htmlSelectOutputEntries,
+    itemScopeOutputEntries, buttonScopeOutputEntries, linkScopeOutputEntries,
+    nobrScopeOutputEntries, rubyScopeOutputEntries,
+    paragraphScopeOutputEntries, headingScopeOutputEntries,
+    contentOutputEntries, ordinaryOutputEntries, listOutputEntries,
+    tableOrCellOutputEntries, foreignContentOutputEntries,
+    endedByAnotherOutputEntries, partWithoutTableOutputEntries,
+    hiddenTextEntries, dialogOutputEntries,
+  };
+  /** Those that bound a search for what a start tag ends. */
+  private final IntVector[] searchScopes = {
+    itemScopeOutputEntries, buttonScopeOutputEntries, linkScopeOutputEntries,
+    nobrScopeOutputEntries, rubyScopeOutputEntries, paragraphScopeOutputEntries,
+    headingScopeOutputEntries, contentOutputEntries, ordinaryOutputEntries,
   };
   /**
    * Bit {@code k} is the value {@link #skipText} had before the {@code k}-th
@@ -223,6 +297,17 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   private final FlagVector inForeignContentBeforeOpen = new FlagVector();
   /** Whether each emitted, stacked output element is in SVG or MathML. */
   private final FlagVector outputElementInForeignContent = new FlagVector();
+  /**
+   * The same, but judged by names alone where the context is unknown, so true
+   * for each element that a browser may have in SVG or MathML.
+   */
+  private final FlagVector outputElementMayBeForeign = new FlagVector();
+  /** Which of those are in SVG and not in MathML, by the names around them. */
+  private final FlagVector outputElementMayBeSvg = new FlagVector();
+  /** Which of those are integration points, in which a browser reads HTML. */
+  private final FlagVector outputElementMayHoldHtml = new FlagVector();
+  /** The open templates that a browser may have closed, if they were in SVG. */
+  private final FlagVector outputTemplateMayBeClosed = new FlagVector();
   /**
    * HTML elements whose content a browser reads as text up to the first end
    * tag of the same name, in any case: the raw-text and RCDATA elements,
@@ -263,6 +348,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   private transient boolean outputSelectRetiredForLastOpenTag;
   /** Whether that output select was also the matching logical input select. */
   private transient boolean inputSelectRetiredForLastOpenTag;
+  /** What some elements without attributes come out as, empty for nothing. */
+  private final transient Map<String, Optional<String>> plainOutputNames =
+      new HashMap<>();
   /** Number of non-void elements currently open in the emitted event stream. */
   private transient int outputNestingDepth;
   /** Innermost non-void element currently open in the emitted event stream. */
@@ -365,12 +453,17 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // Not cleared, which takes as long as the largest it has been.
     openInputNameCounts = new HashMap<>();
     for (IntVector index : outputEntryIndexes) { index.clear(); }
+    emittedOutputSerials.clear();
     skipTextBeforeOpen.clear();
     inKeptLiteralBeforeOpen.clear();
     suppressOutputAndContentBeforeOpen.clear();
     inKeptCdataBeforeOpen.clear();
     inForeignContentBeforeOpen.clear();
     outputElementInForeignContent.clear();
+    outputElementMayBeForeign.clear();
+    outputElementMayBeSvg.clear();
+    outputElementMayHoldHtml.clear();
+    outputTemplateMayBeClosed.clear();
     outputContainerBeforeOpen.clear();
     keptCdataNameBeforeOpen.clear();
     out.openDocument();
@@ -387,12 +480,17 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     // Not cleared, which takes as long as the largest it has been.
     openInputNameCounts = new HashMap<>();
     for (IntVector index : outputEntryIndexes) { index.clear(); }
+    emittedOutputSerials.clear();
     skipTextBeforeOpen.clear();
     inKeptLiteralBeforeOpen.clear();
     suppressOutputAndContentBeforeOpen.clear();
     inKeptCdataBeforeOpen.clear();
     inForeignContentBeforeOpen.clear();
     outputElementInForeignContent.clear();
+    outputElementMayBeForeign.clear();
+    outputElementMayBeSvg.clear();
+    outputElementMayHoldHtml.clear();
+    outputTemplateMayBeClosed.clear();
     keptCdataNameBeforeOpen.clear();
     skipText = true;
     inKeptLiteralElement = false;
@@ -483,6 +581,98 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   public boolean supportsPushedOutTableOperations() { return true; }
+
+  public boolean hasCustomElementPolicy(String elementName) {
+    ElementAndAttributePolicies policies = elAndAttrPolicies.get(elementName);
+    return policies != null && policies.hasCustomElementPolicy;
+  }
+
+  public boolean keepsElementAsItself(String elementName) {
+    ElementAndAttributePolicies policies = elAndAttrPolicies.get(elementName);
+    return policies != null && !policies.hasCustomElementPolicy
+        && policies.elPolicy != ElementPolicy.REJECT_ALL_ELEMENT_POLICY;
+  }
+
+  public boolean keepsElementWithoutAttributes(String elementName) {
+    return keepsElementAsItself(elementName)
+        && !elAndAttrPolicies.get(elementName)
+            .htmlTagSkipType.skipAvailability();
+  }
+
+  public @Nullable String plainOutputName(String elementName) {
+    Optional<String> known = plainOutputNames.get(elementName);
+    if (known == null) {
+      ElementAndAttributePolicies policies = elAndAttrPolicies.get(elementName);
+      List<String> attrs = new ArrayList<>();
+      String outputName = policies != null
+          ? policies.applyElementPolicy(attrs) : null;
+      known = outputName == null
+          || attrs.isEmpty() && policies.htmlTagSkipType.skipAvailability()
+          ? Optional.empty()
+          : Optional.of(HtmlLexer.canonicalElementName(outputName));
+      plainOutputNames.put(elementName, known);
+    }
+    return known.orElse(null);
+  }
+
+  public boolean itemCouldEndOneAroundTheOutput() {
+    // The item ends the elements of SVG and MathML that it is in, and a p with
+    // a noscript in it.
+    for (int k = itemScopeOutputEntries.size(); --k >= 0;) {
+      int i = itemScopeOutputEntries.get(k);
+      if (outputElementMayBeForeign.get(i / 2)
+          ? outputElementMayHoldHtml.get(i / 2)
+          : !"noscript".equals(openElementStack.get(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public boolean innermostOutputElementMayBeForeign() {
+    return !emittedOutputEntries.isEmpty()
+        && outputElementMayBeForeign.get(innermost(emittedOutputEntries) / 2);
+  }
+
+  public boolean isListClosedOnlyInOutput() {
+    if (listOutputEntries.size() != 0) { return false; }
+    boolean isInList = false;
+    for (String list : new String[] {"ol", "ul"}) {
+      int[] count = openInputNameCounts.get(list);
+      if (count == null || count[0] == 0) { continue; }
+      if (!keepsElementWithoutAttributes(list)) { return false; }
+      isInList = true;
+    }
+    return isInList;
+  }
+
+  public boolean hasOpenOutputTablePart() {
+    return hasHtmlElementIn(tablePartOutputEntries);
+  }
+
+  public boolean isDirectlyInCell() {
+    int i = innermost(tableOrCellOutputEntries);
+    if (i < 0) { return false; }
+    String name = openElementStack.get(i);
+    return "td".equals(name) || "th".equals(name) || "caption".equals(name);
+  }
+
+  public boolean hasOpenHtmlOutputTemplate() {
+    return hasHtmlElementIn(htmlTemplateOutputEntries);
+  }
+
+  /** Whether an indexed element is surely open, and none of SVG or MathML. */
+  private boolean hasHtmlElementIn(IntVector index) {
+    for (int k = index.size(); --k >= 0;) {
+      int depth = index.get(k) / 2;
+      if (!outputElementInForeignContent.get(depth)
+          && !outputElementMayBeForeign.get(depth)
+          && !outputTemplateMayBeClosed.get(depth)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   public boolean formStartTagUsesTableRules() {
     // Only the indexed names can decide this; every other entry, dropped or
@@ -581,6 +771,13 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     removeBitAt(inKeptCdataBeforeOpen, depth, depthCount);
     removeBitAt(inForeignContentBeforeOpen, depth, depthCount);
     removeBitAt(outputElementInForeignContent, depth, depthCount);
+    removeBitAt(outputElementMayBeForeign, depth, depthCount);
+    removeBitAt(outputElementMayBeSvg, depth, depthCount);
+    removeBitAt(outputElementMayHoldHtml, depth, depthCount);
+    removeBitAt(outputTemplateMayBeClosed, depth, depthCount);
+    while (innermost(hiddenTextEntries) > inputIndex) {
+      hiddenTextEntries.removeLast();
+    }
     for (IntVector index : outputEntryIndexes) {
       shiftIndexedEntriesDown(index, inputIndex);
     }
@@ -591,9 +788,24 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       // restores the gate that preceded the form when that child closes.
       skipTextBeforeOpen.set(depth, outerSkipText);
     }
+    noteHiddenTextFrom(depth - 1);
     retiredFormInputIndex = -1;
     retiredFormDefersToOutputFormatting = false;
     return true;
+  }
+
+  /** Finds again which of the entries from the depth on hide their text. */
+  private void noteHiddenTextFrom(int depth) {
+    int i = 2 * Math.max(0, depth) + 1;
+    while (innermost(hiddenTextEntries) >= i) {
+      hiddenTextEntries.removeLast();
+    }
+    for (int n = openElementStack.size(); i + 2 < n; i += 2) {
+      if (openElementStack.get(i) == null
+          && skipTextBeforeOpen.get(i / 2 + 1)) {
+        hiddenTextEntries.add(i);
+      }
+    }
   }
 
   public boolean hasRetiredFormTextContext() {
@@ -720,6 +932,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     openElementStack.set(tableInputIndex + 1, null);
     forgetIndexedOutputEntriesFrom(tableInputIndex + 1);
     outputElementInForeignContent.clear(tableDepth, n / 2);
+    outputElementMayBeForeign.clear(tableDepth, n / 2);
+    outputElementMayBeSvg.clear(tableDepth, n / 2);
+    outputElementMayHoldHtml.clear(tableDepth, n / 2);
+    outputTemplateMayBeClosed.clear(tableDepth, n / 2);
     skipText = tableSkipText;
     suppressOutputAndContent = tableSuppressOutputAndContent;
     if (suppressOutputAndContent) { skipText = true; }
@@ -773,8 +989,45 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     return !skippedAsAttributeless ? adjustedElementName : null;
   }
 
+  public @Nullable String outputNameForStartTag(
+      String elementName, List<String> attrs) {
+    if (preparedElementAttrs == null) {
+      return prepareForStartTag(elementName, attrs);
+    }
+    return elementName.equals(preparedElementName)
+        && attrs == preparedElementAttrs && !preparedSkippedAsAttributeless
+        ? preparedAdjustedElementName : null;
+  }
+
+  public boolean keepsStartTag(String elementName, List<String> attrs) {
+    if (preparedElementAttrs != null && preparedElementAttrs == attrs) {
+      return preparedAdjustedElementName != null
+          && !preparedSkippedAsAttributeless;
+    }
+    ElementAndAttributePolicies policies = elAndAttrPolicies.get(elementName);
+    if (policies == null || keepsElementWithoutAttributes(elementName)) {
+      return policies != null;
+    }
+    List<String> copy = new ArrayList<>(attrs);
+    HtmlChangeReporter.DiscardedAttributeListener listener =
+        discardedAttributeListener;
+    // The tag itself comes later.
+    discardedAttributeListener = null;
+    try {
+      return applyPolicies(elementName, copy, policies) != null
+          && !(copy.isEmpty() && policies.htmlTagSkipType.skipAvailability());
+    } finally {
+      discardedAttributeListener = listener;
+    }
+  }
+
   public void discardPreparedFormStart() {
     clearPreparedFormStart();
+  }
+
+  public boolean startTagIsForeignInOutput(
+      String elementName, List<String> attrs) {
+    return startTagUsesOutputForeignContentRules(elementName, attrs);
   }
 
   public boolean isOutputInForeignContent() {
@@ -1470,7 +1723,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   }
 
   public void openTag(String elementName, List<String> attrs) {
-    openTag(elementName, attrs, OpenTagMode.NORMAL);
+    openTag(
+        elementName, TagBalancingHtmlStreamEventReceiver.changeable(attrs),
+        OpenTagMode.NORMAL);
   }
 
   public void openTagWithoutOutput(String elementName, List<String> attrs) {
@@ -1503,6 +1758,26 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
 
   public boolean isSuppressingText() {
     return skipText;
+  }
+
+  public boolean isTextDisallowedHere() {
+    int n = openElementStack.size();
+    if (!skipText || n == 0) { return false; }
+    String kept = openElementStack.get(n - 1);
+    if (kept != null) { return disallowedTextContainers.contains(kept); }
+    for (String elementName : disallowedTextContainers) {
+      if (openInputNameCounts.containsKey(elementName)) { return true; }
+    }
+    return false;
+  }
+
+  public boolean endsAnElementWithHiddenText(String elementName) {
+    int ended = outputEntryEndedByStartTag(elementName);
+    if (ended < 0) { return false; }
+    int top = openElementStack.size() - 1;
+    if (innermost(hiddenTextEntries) == top) { hiddenTextEntries.removeLast(); }
+    return innermost(hiddenTextEntries) > ended
+        || (top > ended && skipText && openElementStack.get(top) == null);
   }
 
   public void openReopenedTable(List<String> attrs) {
@@ -1603,7 +1878,8 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         }
         if ((modeEmitsOutput(mode) || mode == OpenTagMode.REOPENED_TABLE)
             && (endTagCouldExposeOpenForm(adjustedElementName, attrs)
-                || couldLeaveFormattingMarker(adjustedElementName))) {
+                || couldLeaveFormattingMarker(adjustedElementName)
+                || isNobrToLeaveOut(adjustedElementName))) {
           deferOpenTag(elementName);
           if (mode == OpenTagMode.EMIT_SUPPRESS_SUBTREE
               && !HtmlTextEscapingMode.isVoidElement(elementName)) {
@@ -1625,6 +1901,16 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
             || mode == OpenTagMode.INHERIT_TEXT_GATE
             || (mode == OpenTagMode.REOPENED_TABLE
                 && "table".equals(adjustedElementName))) {
+          if (isIgnoredButEndsForeign(adjustedElementName, attrs)) {
+            deferOpenTag(elementName);
+            return;
+          }
+          closeOutputEndedByStartTag(adjustedElementName, attrs);
+          holdTextToGateOutsidePoppedForeignElements(
+              adjustedElementName, attrs);
+          if (mode == OpenTagMode.INHERIT_TEXT_GATE) {
+            inheritedTextGate = skipText;
+          }
           writeOpenTag(policies, adjustedElementName, attrs);
           if (inheritRetiredSelectTextGate) { skipText = true; }
           if (mode == OpenTagMode.INHERIT_TEXT_GATE
@@ -1644,7 +1930,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           }
         } else if (!HtmlTextEscapingMode.isVoidElement(elementName)) {
           push(elementName, null);
-          if (mode != OpenTagMode.SUPPRESS_INHERIT_TEXT_GATE) {
+          if (mode == OpenTagMode.SUPPRESS_INHERIT_TEXT_GATE) {
+            skipText = skipText || suppressesTextWhenDropped(elementName);
+          } else {
             skipText = disallowedTextContainers.contains(elementName)
               || (!allowedTextContainers.contains(elementName)
                   && !holdsTextAsForeignElement(elementName, attrs))
@@ -1721,6 +2009,516 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     }
   }
 
+  /**
+   * Closes the output elements that a browser pops when it reads this start
+   * tag and that the containment rules leave open.
+   * <p>
+   * Left open here, their end tags would come after the browser had closed
+   * them.  Such an end tag, or that of a {@code div} inside such an element,
+   * would then close another element of that name: one further out in the
+   * output, or one of the page around the output.
+   * <p>
+   * Not in output that is nested too deeply, where closing each of many would
+   * build all the entries above them again each time.
+   */
+  private void closeOutputEndedByStartTag(
+      String adjustedElementName, List<String> attrs) {
+    if (emittedOutputEntries.size() > MAX_DEPTH_TO_END_OUTPUT) { return; }
+    closeOutputEndedByAnother();
+    if (startTagUsesOutputForeignContentRules(adjustedElementName, attrs)) {
+      return;
+    }
+    closeForeignElementsPoppedByStartTag(adjustedElementName, attrs);
+    closeParagraph(adjustedElementName);
+    int ended = outputEntryEndedByStartTag(adjustedElementName);
+    if (ended >= 0) { retireOutputSuffixKeepingLogical(ended - 1); }
+    passNoscriptInParagraph(adjustedElementName);
+  }
+
+  /**
+   * Whether browsers ignore this start tag, but not its end tag: that would
+   * close an SVG or MathML element of the same name, with all that is in it.
+   */
+  private boolean isIgnoredButEndsForeign(String name, List<String> attrs) {
+    if (emittedOutputEntries.size() > MAX_DEPTH_TO_END_OUTPUT
+        || "svg".equals(name) || "math".equals(name)
+        || !(isHtmlTablePart(name) || isOpenOnlyInOutput(name)
+             || isNotLeftOpen(name))
+        || startTagUsesOutputForeignContentRules(name, attrs)) {
+      return false;
+    }
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int i = emittedOutputEntries.get(k);
+      String open = openElementStack.get(i);
+      if (outputElementMayBeForeign.get(i / 2)) {
+        if (name.equals(open)) { return true; }
+      } else if ("table".equals(open) || "template".equals(open)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a browser ignores the HTML start tag, or closes the element at
+   * once, but the output has an end tag for it.  A browser ignores a form if
+   * the output is in a form of the page.
+   */
+  private static boolean isNotLeftOpen(String name) {
+    return "bgsound".equals(name) || "form".equals(name)
+        || "frame".equals(name);
+  }
+
+  @Override
+  public void closeOutputEndedByAnother() {
+    if (emittedOutputEntries.size() > MAX_DEPTH_TO_END_OUTPUT) { return; }
+    // The end tags of one can end the next one further out, and so on.
+    for (int i; (i = innermost(endedByAnotherOutputEntries)) >= 0;) {
+      retireOutputSuffixKeepingLogical(i - 1);
+    }
+  }
+
+  /**
+   * Notes whether the output element just added to the stack may be one of SVG
+   * or MathML: an {@code svg} or {@code math}, or an element in one.  Where the
+   * context is unknown, that is one with no HTML element or integration point
+   * between.
+   */
+  private void noteForeignByName(String name, List<String> attrs) {
+    boolean isRoot = "svg".equals(name) || "math".equals(name);
+    boolean isInForeign = false;
+    boolean isInSvg = false;
+    int k = emittedOutputEntries.size() - 2;
+    if (k >= 0) {
+      int parent = emittedOutputEntries.get(k);
+      isInForeign = outputElementMayBeForeign.get(parent / 2)
+          && !outputElementMayHoldHtml.get(parent / 2);
+      isInSvg = outputElementMayBeSvg.get(parent / 2);
+      if ("svg".equals(name) && !isInSvg
+          && "annotation-xml".equals(openElementStack.get(parent))) {
+        isInForeign = false;
+      }
+    }
+    boolean isForeign = isRoot
+        || outputElementForLastOpenTagUsedForeignContentRules
+        || (outputForeignContent.isUnknown() && isInForeign
+            && !HtmlSanitizer.breaksOutOfForeignContent(name, attrs));
+    boolean isSvg = isForeign && (isInForeign ? isInSvg : "svg".equals(name));
+    int depth = openElementStack.size() / 2 - 1;
+    outputElementMayBeForeign.set(depth, isForeign);
+    outputElementMayBeSvg.set(depth, isSvg);
+    outputElementMayHoldHtml.set(
+        depth,
+        isForeign
+            && HtmlSanitizer.isIntegrationPoint(name, isSvg, attrs));
+  }
+
+  /**
+   * Closes the SVG or MathML elements that a browser breaks out of for an HTML
+   * start tag, except the {@code svg} and {@code math} roots around them.  The
+   * end tag of a root does nothing in HTML content, but a {@code section} or a
+   * {@code button} inside one shares its name with an HTML element.  In an
+   * integration point of another root, the end tag would close that one, and
+   * leave the end tags of such elements in it to the page.
+   */
+  private void closeForeignElementsPoppedByStartTag(
+      String adjustedElementName, List<String> attrs) {
+    int n = emittedOutputEntries.size();
+    if (outputForeignContent.isUnknown()) {
+      // The elements may be closed in a browser or not.  Closing those that no
+      // HTML element is in is right for both.
+      if (!HtmlSanitizer.breaksOutOfForeignContent(
+              adjustedElementName, attrs)) {
+        return;
+      }
+      int outermost = -1;
+      int outermostRoot = -1;
+      for (int k = n; --k >= 0;) {
+        int i = emittedOutputEntries.get(k);
+        if (!outputElementMayBeForeign.get(i / 2)) { break; }
+        String openName = openElementStack.get(i);
+        if (outputElementMayHoldHtml.get(i / 2)) {
+          // An outer root is around it, whose end tag the inner one can be.
+          if (outermostRoot >= 0) { outermost = outermostRoot; }
+          break;
+        }
+        // A root or template that was opened while the context was unknown stays
+        // open.  Its end tag does nothing in HTML content, and that is where it
+        // is now.
+        boolean isRoot = "svg".equals(openName) || "math".equals(openName);
+        if (isRoot) { outermostRoot = i; }
+        if ((isRoot || "template".equals(openName))
+            && !outputElementInForeignContent.get(i / 2)) {
+          outputElementMayBeForeign.clear(i / 2);
+          if (!isRoot) { outputTemplateMayBeClosed.set(i / 2); }
+          continue;
+        }
+        outermost = i;
+      }
+      if (outermostRoot >= 0 && endTagOfRootCouldEndAnother(outermostRoot)) {
+        // The same with HTML elements between.
+        outermost = outermostRoot;
+      }
+      if (outermost >= 0) { retireOutputSuffixKeepingLogical(outermost - 1); }
+      return;
+    }
+    int nPopped = outputForeignContent.foreignElementsPoppedByStartTag(
+        adjustedElementName, attrs);
+    if (nPopped == 0 || nPopped > n) { return; }
+    boolean closesRoots =
+        endTagOfRootCouldEndAnother(emittedOutputEntries.get(n - nPopped));
+    for (int k = n - nPopped; k < n; ++k) {
+      int i = emittedOutputEntries.get(k);
+      String openName = openElementStack.get(i);
+      if (closesRoots
+          || !("svg".equals(openName) || "math".equals(openName))) {
+        retireOutputSuffixKeepingLogical(i - 1);
+        break;
+      }
+      outputElementMayBeForeign.clear(i / 2);
+    }
+  }
+
+  /**
+   * Whether a root is open around the one at the stack index, and also another
+   * element that would lose its end tag if the one of this root ended the outer
+   * root.
+   */
+  private boolean endTagOfRootCouldEndAnother(int root) {
+    return isBefore(foreignRootOutputEntries, root)
+        && isBefore(foreignContentOutputEntries, root);
+  }
+
+  /**
+   * The stack index of the outermost output element that an HTML start tag
+   * ends, or -1.  A {@code li}, {@code dt} or {@code dd} ends an open item
+   * through an {@code address}, {@code div} or {@code p}, a {@code button}
+   * ends an open one, a part of a {@code ruby} ends the
+   * elements whose end tags are optional, a heading or {@code option} ends the
+   * one directly around it, or around a {@code p} that the heading ends, and a
+   * {@code table} ends one that it is in without a cell or caption between.
+   */
+  private int outputEntryEndedByStartTag(String adjustedElementName) {
+    switch (adjustedElementName) {
+      case "li":
+        return innermostIfNamed(itemScopeOutputEntries, "li", "li");
+      case "dt": case "dd":
+        return innermostIfNamed(itemScopeOutputEntries, "dt", "dd");
+      case "button":
+        return innermostIfNamed(buttonScopeOutputEntries, "button", "button");
+      case "optgroup": case "option":
+        // In a select, browsers differ.
+        return htmlSelectOutputEntries.isEmpty()
+            ? currentIf("option") : -1;
+      case "a":
+        return linkEndedByAnother();
+      case "nobr":
+        return nobrEndedByAnother();
+      case "rb": case "rp": case "rt": case "rtc":
+        return rubyPartsEndedBy(adjustedElementName);
+      case "table":
+        return innermostIfNamed(tableOrCellOutputEntries, "table", "table");
+      default:
+        return isHeading(adjustedElementName)
+            ? headingWithNothingButParagraphsIn() : -1;
+    }
+  }
+
+  /** The same as {@link #nobrEndedByAnother} for a link. */
+  private int linkEndedByAnother() {
+    // The balancer ends most of them, but not through a cell with no table
+    // around it, which is nothing in browsers.
+    int link = innermostIfNamed(linkScopeOutputEntries, "a", "a");
+    if (link < 0) { return linkInHeadingOutOfScope(); }
+    return link == innermost(contentOutputEntries)
+            && innermost(partWithoutTableOutputEntries) < link
+        || leavesNothingWhenEndedByAnother(link) ? -1 : link;
+  }
+
+  /**
+   * The stack index of a {@code nobr} that the start tag of another one ends,
+   * or -1 if there is none or the output can keep the nesting of the input.
+   */
+  private int nobrEndedByAnother() {
+    int nobr = innermostIfNamed(nobrScopeOutputEntries, "nobr", "nobr");
+    return nobr < 0 || (nobr != innermost(contentOutputEntries)
+                        && leavesNothingWhenEndedByAnother(nobr))
+        ? -1 : nobr;
+  }
+
+  /**
+   * Whether this is a {@code nobr} in another one with an element between that
+   * its start tag would end with the outer one.  Its text is in a {@code nobr}
+   * without it, so that all elements between can stay open.  Not if that text
+   * would then be left out with that of the element around it.
+   */
+  private boolean isNobrToLeaveOut(String adjustedElementName) {
+    if (!"nobr".equals(adjustedElementName) || skipText
+        || !endedByAnotherOutputEntries.isEmpty()) {
+      return false;
+    }
+    int nobr = nobrEndedByAnother();
+    return nobr >= 0 && nobr != innermost(contentOutputEntries)
+        // It ends the elements of SVG.
+        && nobr > innermost(foreignRootOutputEntries);
+  }
+
+  /**
+   * Whether no end tag is left over if a browser ends the {@code a} or
+   * {@code nobr} for another one.  It keeps blocks in it open, and opens
+   * formatting again, but the end tag of another element between, such as a
+   * {@code span}, could end one of the page.  Nor may the element be all that
+   * kept a heading or an {@code option} from being ended by the next one.
+   * Of more than three formatting elements in it, it opens some no more.
+   */
+  private boolean leavesNothingWhenEndedByAnother(int stackIndex) {
+    int nFormatting = formattingOutputEntries.size();
+    if (innermost(ordinaryOutputEntries) > stackIndex
+        || (nFormatting > 3
+            && formattingOutputEntries.get(nFormatting - 4) > stackIndex)) {
+      return false;
+    }
+    int k = firstContentEntryAfter(stackIndex - 1);
+    if (k == 0) { return true; }
+    int around = contentOutputEntries.get(k - 1);
+    String name = openElementStack.get(around);
+    return outputElementInForeignContent.get(around / 2)
+        || !(isHeading(name) || "option".equals(name));
+  }
+
+  /**
+   * The stack index of a link directly in a heading, with an integration point
+   * of SVG or MathML after it, or -1.  A browser leaves such a link in place,
+   * but no longer counts it as open, and the next heading then ends the one
+   * that it is in.
+   */
+  private int linkInHeadingOutOfScope() {
+    for (int k = linkScopeOutputEntries.size(); --k >= 0;) {
+      int i = linkScopeOutputEntries.get(k);
+      if (outputElementInForeignContent.get(i / 2)) { continue; }
+      if (!"a".equals(openElementStack.get(i))) { return -1; }
+      int entry = firstContentEntryAfter(i - 1);
+      if (entry == 0) { return -1; }
+      int around = contentOutputEntries.get(entry - 1);
+      return !outputElementInForeignContent.get(around / 2)
+          && isHeading(openElementStack.get(around)) ? i : -1;
+    }
+    return -1;
+  }
+
+  /** Where the first content element after the stack index is indexed. */
+  private int firstContentEntryAfter(int stackIndex) {
+    int low = 0;
+    int high = contentOutputEntries.size();
+    while (low < high) {
+      int middle = (low + high) >>> 1;
+      if (contentOutputEntries.get(middle) <= stackIndex) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+
+  /** The last entry of the index if it is an HTML element so named, or -1. */
+  private int innermostIfNamed(IntVector index, String a, String b) {
+    int i = innermost(index);
+    if (i < 0 || outputElementInForeignContent.get(i / 2)) { return -1; }
+    String name = openElementStack.get(i);
+    return a.equals(name) || b.equals(name) ? i : -1;
+  }
+
+  /**
+   * The stack index of the outermost of the elements with optional end tags
+   * that a part of a ruby ends, or -1 if it is in no ruby.
+   */
+  private int rubyPartsEndedBy(String adjustedElementName) {
+    int ruby = innermostIfNamed(rubyScopeOutputEntries, "ruby", "ruby");
+    int ended = -1;
+    if (ruby < 0) { return ended; }
+    boolean staysInRtc = "rt".equals(adjustedElementName)
+        || "rp".equals(adjustedElementName);
+    // All that this passes are closed.
+    for (int k = contentOutputEntries.size(); --k >= 0;) {
+      int i = contentOutputEntries.get(k);
+      String openName = openElementStack.get(i);
+      if (i <= ruby || !hasOptionalEndTag(openName)
+          || (staysInRtc && "rtc".equals(openName))) {
+        break;
+      }
+      ended = i;
+    }
+    return ended;
+  }
+
+  /**
+   * The stack index of the heading around the innermost element, with no other
+   * element that ends a paragraph between, or -1.
+   */
+  private int currentHeading() {
+    int heading = innermost(headingScopeOutputEntries);
+    return heading >= 0 && !outputElementInForeignContent.get(heading / 2)
+        && isHeading(openElementStack.get(heading)) ? heading : -1;
+  }
+
+  /**
+   * The same if it is what a browser has left open after a start tag ended the
+   * paragraphs in it.
+   */
+  private int headingWithNothingButParagraphsIn() {
+    int heading = currentHeading();
+    if (heading < 0) { return -1; }
+    int k = firstContentEntryAfter(heading);
+    return k == contentOutputEntries.size()
+        || "p".equals(openElementStack.get(contentOutputEntries.get(k)))
+        ? heading : -1;
+  }
+
+  /**
+   * Closes a {@code p} that a browser closes for the start tag of a block, with
+   * the formatting between, where the end tags left over could end an element
+   * around it.  In SVG or MathML that can be one there, and in a heading it can
+   * be all that keeps the next heading from ending it.  In a {@code dialog} it
+   * can be one outside of that, such as a {@code span}.  Elsewhere the output
+   * keeps the nesting of the input.  Whether a table closes the {@code p}
+   * depends on the doctype, and this suits both.
+   */
+  private void closeParagraph(String adjustedElementName) {
+    if (!(endsParagraph(adjustedElementName)
+          || "table".equals(adjustedElementName))) {
+      return;
+    }
+    int paragraph = innermostIfNamed(paragraphScopeOutputEntries, "p", "p");
+    // A select bounds this search too.
+    if (paragraph < 0 || paragraph < innermost(htmlSelectOutputEntries)) {
+      return;
+    }
+    if (paragraph < innermost(foreignContentOutputEntries)
+        || isBefore(foreignRootOutputEntries, paragraph)
+        || (innermost(ordinaryOutputEntries) > paragraph
+            && isInDialogInAnOrdinaryElement(paragraph))
+        || (currentHeading() >= 0
+            && headingWithNothingButParagraphsIn() < 0)) {
+      retireOutputSuffixKeepingLogical(paragraph - 1);
+    }
+  }
+
+  /**
+   * Whether an end tag that does not find its element in the paragraph could
+   * reach one outside of a {@code dialog} or {@code search}.  Chrome lets it
+   * pass those, unlike other blocks.
+   */
+  private boolean isInDialogInAnOrdinaryElement(int paragraph) {
+    for (int k = dialogOutputEntries.size(); --k >= 0;) {
+      int i = dialogOutputEntries.get(k);
+      if (i < paragraph) { return isBefore(ordinaryOutputEntries, i); }
+    }
+    return false;
+  }
+
+  /**
+   * Without scripting, a browser closes a {@code noscript} in a {@code p} too
+   * when the start tag of a block ends the {@code p}.  So it is no longer
+   * between two items for the tags after this one.
+   */
+  private void passNoscriptInParagraph(String adjustedElementName) {
+    if (!(endsParagraph(adjustedElementName)
+          || "table".equals(adjustedElementName))) {
+      return;
+    }
+    int paragraph = innermostIfNamed(paragraphScopeOutputEntries, "p", "p");
+    if (paragraph < 0) { return; }
+    for (int i; (i = innermost(itemScopeOutputEntries)) > paragraph
+             && "noscript".equals(openElementStack.get(i));) {
+      itemScopeOutputEntries.removeLast();
+    }
+  }
+
+  /** Whether one of the indexed entries is around the one at the index. */
+  private static boolean isBefore(IntVector entries, int stackIndex) {
+    return !entries.isEmpty() && entries.get(0) < stackIndex;
+  }
+
+  /** The stack index of the innermost element if it has the name, or -1. */
+  private int currentIf(String name) {
+    int current = innermost(contentOutputEntries);
+    return current >= 0 && !outputElementInForeignContent.get(current / 2)
+        && name.equals(openElementStack.get(current)) ? current : -1;
+  }
+
+  /**
+   * Whether an HTML start tag finds this emitted element closed.  A browser
+   * reads HTML in SVG or MathML only inside an integration point, so between
+   * that and the tag, a root is one that it has broken out of already.  Other
+   * elements of SVG and MathML are closed in the output then.  It ignores a
+   * tag of the document itself inside other content.  Nothing that ends is
+   * around one that it does not ignore.
+   */
+  private static boolean isOpenOnlyInOutput(String name) {
+    switch (name) {
+      case "body": case "frameset": case "head": case "html":
+      case "math": case "svg":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** Whether the start tag, such as that of a p, closes an open p. */
+  private static boolean endsParagraph(String name) {
+    switch (name) {
+      case "address": case "article": case "aside": case "blockquote":
+      case "center": case "dd": case "details": case "dialog": case "dir":
+      case "div": case "dl": case "dt": case "fieldset": case "figcaption":
+      case "figure": case "footer": case "form": case "header": case "hgroup":
+      case "hr": case "li": case "listing": case "main": case "menu":
+      case "nav": case "ol": case "p": case "plaintext": case "pre":
+      case "search": case "section": case "summary": case "ul": case "xmp":
+        return true;
+      default:
+        return isHeading(name);
+    }
+  }
+
+  private static boolean isHeading(String name) {
+    return name.length() == 2 && name.charAt(0) == 'h'
+        && name.charAt(1) >= '1' && name.charAt(1) <= '6';
+  }
+
+  /** Whether a browser closes the element by itself to end another. */
+  private static boolean hasOptionalEndTag(String name) {
+    switch (name) {
+      case "dd": case "dt": case "li": case "optgroup": case "option":
+      case "p": case "rb": case "rp": case "rt": case "rtc":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Applies the text rule around an SVG or MathML root to what follows an
+   * HTML start tag that a browser breaks out of the root for.  The root stays
+   * open in the output, but the browser has closed it, so text after the new
+   * element lands in the container around the root.
+   */
+  private void holdTextToGateOutsidePoppedForeignElements(
+      String adjustedElementName, List<String> attrs) {
+    int nPopped = outputForeignContent.foreignElementsPoppedByStartTag(
+        adjustedElementName, attrs);
+    int k = emittedOutputEntries.size() - nPopped;
+    if (nPopped == 0 || k < 0) { return; }
+    int depth = emittedOutputEntries.get(k) / 2;
+    if (skipTextBeforeOpen.get(depth)) {
+      for (int i = depth, n = openElementStack.size() / 2; ++i < n;) {
+        skipTextBeforeOpen.set(i, true);
+      }
+      skipText = true;
+      noteHiddenTextFrom(depth);
+    }
+  }
+
   /** Whether an HTML element bounds the scope in which a paragraph can end. */
   private static boolean isButtonScopeBoundary(@Nullable String name) {
     return "applet".equals(name)
@@ -1735,16 +2533,32 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         || "th".equals(name);
   }
 
-  /** Retires an output suffix without consuming its logical input entries. */
+  /**
+   * Retires an output suffix without consuming its logical input entries.  Text
+   * in them is kept if it was before, and if it may be in what is around them.
+   * That a table holds no text ends with the table: it goes beside it.
+   */
   private void retireOutputSuffixKeepingLogical(int inputNameIndex) {
     int n = openElementStack.size();
     int retiredFormOffset = retiredFormInputIndex >= inputNameIndex
         ? (retiredFormInputIndex - inputNameIndex) / 2 : -1;
     List<String> logicalSuffix = new ArrayList<>();
     List<Boolean> suffixSuppression = new ArrayList<>();
+    List<Boolean> suffixSkipText = new ArrayList<>();
+    boolean onlyTableSkipsText = false;
     for (int i = inputNameIndex; i < n; i += 2) {
       logicalSuffix.add(openElementStack.get(i));
       suffixSuppression.add(suppressionAfterOpen(i / 2, n / 2));
+      String outputName = i + 1 < n ? openElementStack.get(i + 1) : null;
+      if (suppressesTextWhenDropped(openElementStack.get(i))) {
+        onlyTableSkipsText = false;
+      } else if (outputName != null) {
+        onlyTableSkipsText = isHtmlTablePart(outputName)
+            && !outputElementInForeignContent.get(i / 2);
+      }
+      suffixSkipText.add(
+          !onlyTableSkipsText
+          && (i + 2 < n ? skipTextBeforeOpen.get(i / 2 + 1) : skipText));
       if (i + 1 < n
           && "select".equals(openElementStack.get(i + 1))
           && !outputElementInForeignContent.get(i / 2)) {
@@ -1752,8 +2566,13 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       }
     }
     closeStackFromInputIndex(inputNameIndex);
+    boolean skipTextAround = skipText;
     for (int i = 0; i < logicalSuffix.size(); ++i) {
       deferOpenTag(logicalSuffix.get(i));
+      skipText = skipTextAround || suffixSkipText.get(i)
+          // What was a style sheet is not text to read.
+          || HtmlStreamRenderer.emitsContentLiterally(
+                 logicalSuffix.get(i), false);
       if (i == retiredFormOffset) {
         retiredFormInputIndex = openElementStack.size() - 2;
         deferRetiredFormToOutputFormatting();
@@ -1995,7 +2814,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
       removeDuplicateAttributes(attrs);
 
       try {
-        adjustedElementName = policies.elPolicy.apply(elementName, attrs);
+        adjustedElementName = policies.applyElementPolicy(attrs);
       } catch (StackOverflowError ex) {
         // As for an attribute policy.
         adjustedElementName = null;
@@ -2077,6 +2896,10 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     forgetIndexedOutputEntriesFrom(inputNameIndex);
     int depth = inputNameIndex / 2;
     outputElementInForeignContent.clear(depth, n / 2);
+    outputElementMayBeForeign.clear(depth, n / 2);
+    outputElementMayBeSvg.clear(depth, n / 2);
+    outputElementMayHoldHtml.clear(depth, n / 2);
+    outputTemplateMayBeClosed.clear(depth, n / 2);
     skipText = skipTextBeforeOpen.get(depth);
     suppressOutputAndContent =
         suppressOutputAndContentBeforeOpen.get(depth);
@@ -2199,6 +3022,42 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     outputElementInForeignContent.set(
         openElementStack.size() / 2 - 1,
         outputElementForLastOpenTagUsedForeignContentRules);
+    emittedOutputSerials.set(
+        emittedOutputSerials.size() - 1,
+        outputForeignContent.lastStartTagPushedSerial());
+    noteForeignByName(adjustedElementName, attrs);
+    if (!outputElementForLastOpenTagUsedForeignContentRules
+        && "template".equals(adjustedElementName)
+        && outputElementMayBeForeign.get(openElementStack.size() / 2 - 1)) {
+      // A browser closes it at an HTML tag, so it bounds no search.
+      int index = openElementStack.size() - 1;
+      for (IntVector scope : searchScopes) {
+        if (innermost(scope) == index) { scope.removeLast(); }
+      }
+    }
+    // An HTML element with the name of an integration point can lose its end
+    // tag to one, as an SVG or MathML element can to an HTML one.
+    int depth = openElementStack.size() / 2 - 1;
+    if (!isOpenOnlyInOutput(adjustedElementName)
+        && (outputElementMayBeForeign.get(depth)
+            ? !outputElementMayHoldHtml.get(depth)
+            : HtmlSanitizer.isIntegrationPointName(adjustedElementName))) {
+      foreignContentOutputEntries.add(openElementStack.size() - 1);
+    }
+    if (outputElementForLastOpenTagUsedForeignContentRules
+        && HtmlSanitizer.isIntegrationPointName(adjustedElementName)) {
+      // It bounds each search.
+      int index = openElementStack.size() - 1;
+      if (adjustedElementName.equals(openElementStack.get(index))) {
+        itemScopeOutputEntries.add(index);
+        buttonScopeOutputEntries.add(index);
+        linkScopeOutputEntries.add(index);
+        nobrScopeOutputEntries.add(index);
+        rubyScopeOutputEntries.add(index);
+        paragraphScopeOutputEntries.add(index);
+        headingScopeOutputEntries.add(index);
+      }
+    }
     if (!outputElementForLastOpenTagUsedForeignContentRules) {
       int textContent = textContentElementIndex(adjustedElementName);
       if (textContent >= 0) { ++openTextContentElements[textContent]; }
@@ -2213,6 +3072,13 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
         htmlTemplateOutputEntries.add(openElementStack.size() - 1);
       } else if ("select".equals(adjustedElementName)) {
         htmlSelectOutputEntries.add(openElementStack.size() - 1);
+      }
+      switch (adjustedElementName) {
+        case "caption": case "table": case "td": case "template": case "th":
+          tableOrCellOutputEntries.add(openElementStack.size() - 1);
+          break;
+        default:
+          break;
       }
     }
     out.openTag(adjustedElementName, attrs);
@@ -2259,6 +3125,7 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     } else {
       processOutputEndTag(adjustedElementName);
     }
+    noteElementEndedByAnother(stackIndex);
     out.closeTag(adjustedElementName);
     --outputNestingDepth;
     if (closesHtmlTemplate) {
@@ -2271,10 +3138,44 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     }
   }
 
+  /**
+   * Notes an element around the one at the stack index if a browser ends that
+   * one for the end tag just processed.  It does for {@code </svg>} when an
+   * HTML tag has ended the {@code svg} already, and another one is around it.
+   */
+  private void noteElementEndedByAnother(int stackIndex) {
+    if (!outputForeignContent.lastTagUsedForeignContentRules()) { return; }
+    int nPopped =
+        outputForeignContent.foreignElementsPoppedByLastEndTag().size();
+    if (nPopped == 0) { return; }
+    int serial = outputForeignContent.foreignElementSerialPoppedByLastEndTag(
+        nPopped - 1);
+    for (int k = emittedOutputEntries.size(); --k >= 0;) {
+      int i = emittedOutputEntries.get(k);
+      if (i > stackIndex || emittedOutputSerials.get(k) != serial) { continue; }
+      if (i != stackIndex) {
+        // Any that is already noted is in this one or around it.
+        if (endedByAnotherOutputEntries.isEmpty()
+            || endedByAnotherOutputEntries.getLast() > i) {
+          endedByAnotherOutputEntries.clear();
+          endedByAnotherOutputEntries.add(i);
+        }
+      }
+      return;
+    }
+  }
+
   /** Whether an emitted HTML template remains below {@code stackIndex}. */
   private boolean hasOpenOutputTemplateBelow(int stackIndex) {
     return !htmlTemplateOutputEntries.isEmpty()
         && htmlTemplateOutputEntries.get(0) < stackIndex;
+  }
+
+  public void openDroppedTagAgain(
+      String elementName, boolean hideText, boolean suppressContent) {
+    deferOpenTag(elementName);
+    suppressOutputAndContent |= suppressContent;
+    skipText |= hideText || suppressContent;
   }
 
   void deferOpenTag(String elementName) {
@@ -2292,6 +3193,15 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
    */
   private void push(String elementName, @Nullable String adjustedElementName) {
     int depth = openElementStack.size() / 2;
+    int last = openElementStack.size() - 1;
+    if (last >= 0) {
+      if (innermost(hiddenTextEntries) == last) {
+        hiddenTextEntries.removeLast();
+      }
+      if (skipText && openElementStack.get(last) == null) {
+        hiddenTextEntries.add(last);
+      }
+    }
     skipTextBeforeOpen.set(depth, skipText);
     inKeptLiteralBeforeOpen.set(depth, inKeptLiteralElement);
     suppressOutputAndContentBeforeOpen.set(
@@ -2301,12 +3211,23 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
     keptCdataNameBeforeOpen.add(keptCdataElementName);
     outputContainerBeforeOpen.add(outputContainerElementName);
     outputElementInForeignContent.clear(depth);
+    outputElementMayBeForeign.clear(depth);
+    outputElementMayBeSvg.clear(depth);
+    outputElementMayHoldHtml.clear(depth);
+    outputTemplateMayBeClosed.clear(depth);
     openElementStack.add(elementName);
     openElementStack.add(adjustedElementName);
     ++openInputNameCounts.computeIfAbsent(elementName, name -> new int[1])[0];
     if (adjustedElementName != null) {
       int index = openElementStack.size() - 1;
       emittedOutputEntries.add(index);
+      emittedOutputSerials.add(0);
+      int tableScope = innermost(tableScopeOutputEntries);
+      boolean isPartWithoutTable = isHtmlTablePart(adjustedElementName)
+          && !"table".equals(adjustedElementName)
+          && (tableScope < 0
+              || innermost(partWithoutTableOutputEntries) >= tableScope);
+      if (isPartWithoutTable) { partWithoutTableOutputEntries.add(index); }
       if (isTableScopeOutputName(adjustedElementName)) {
         tableScopeOutputEntries.add(index);
       }
@@ -2324,7 +3245,49 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
               adjustedElementName)) {
         formattingOutputEntries.add(index);
       }
+      if (!isOpenOnlyInOutput(adjustedElementName) && !isPartWithoutTable) {
+        contentOutputEntries.add(index);
+        // This includes li, dt and dd.
+        if (HtmlSanitizer.boundsListItemSearch(adjustedElementName)) {
+          itemScopeOutputEntries.add(index);
+        }
+        if (!HtmlSanitizer.isSurelySpecial(adjustedElementName)
+            && !HtmlSanitizer.FORMATTING_ELEMENT_NAMES.contains(
+                adjustedElementName)) {
+          ordinaryOutputEntries.add(index);
+          if (HtmlSanitizer.ambiguouslySpecialHtmlElementNames().contains(
+                  adjustedElementName)) {
+            dialogOutputEntries.add(index);
+          }
+        }
+        if (isFormScopeOutputBoundary(adjustedElementName, false)) {
+          buttonScopeOutputEntries.add(index);
+          linkScopeOutputEntries.add(index);
+          nobrScopeOutputEntries.add(index);
+          rubyScopeOutputEntries.add(index);
+        } else if ("a".equals(adjustedElementName)) {
+          linkScopeOutputEntries.add(index);
+        } else if ("nobr".equals(adjustedElementName)) {
+          nobrScopeOutputEntries.add(index);
+        } else if ("button".equals(adjustedElementName)) {
+          buttonScopeOutputEntries.add(index);
+        } else if ("ruby".equals(adjustedElementName)) {
+          rubyScopeOutputEntries.add(index);
+        }
+        if (endsParagraph(adjustedElementName)
+            || isButtonScopeBoundary(adjustedElementName)) {
+          paragraphScopeOutputEntries.add(index);
+          if (!"p".equals(adjustedElementName)) {
+            headingScopeOutputEntries.add(index);
+          }
+        }
+      }
       if ("form".equals(adjustedElementName)) { formOutputEntries.add(index); }
+      if ("ul".equals(adjustedElementName) || "ol".equals(adjustedElementName)
+          || "menu".equals(adjustedElementName)
+          || "dir".equals(adjustedElementName)) {
+        listOutputEntries.add(index);
+      }
       if ("template".equals(adjustedElementName)) {
         templateOutputEntries.add(index);
       }
@@ -2374,6 +3337,9 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
   private void forgetIndexedOutputEntriesFrom(int stackIndex) {
     for (IntVector index : outputEntryIndexes) {
       while (innermost(index) >= stackIndex) { index.removeLast(); }
+    }
+    while (emittedOutputSerials.size() > emittedOutputEntries.size()) {
+      emittedOutputSerials.removeLast();
     }
   }
 
@@ -2453,15 +3419,14 @@ class ElementAndAttributePolicyBasedSanitizerPolicy
           // matches an earlier value.
           Iterator<String> kept = attrs.iterator();
           for (int i = 0; i < nKept; ++i) {
-            keptNames.add(kept.next());
+            keptNames.add(Strings.toLowerCase(kept.next()));
             kept.next();
           }
         }
-        if (!keptNames.add(name)) {
-          continue;  // A duplicate.
-        }
-      } else if (keptNames != null) {
-        keptNames.add(name);
+      }
+      // A name with a colon may have capitals, as in XLINK:HREF.
+      if (keptNames != null && !keptNames.add(Strings.toLowerCase(name))) {
+        continue;  // A duplicate.
       }
 
       // Preserve the attribute.  Setting is not a structural change, so the

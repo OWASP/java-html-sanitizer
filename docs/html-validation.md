@@ -112,7 +112,8 @@ We could start with that small safe grammar, and add to it.
   need quotes.
 * We can allow whitespace around the `=` sign in an attribute.
 * Either double or single quotes can delimit attribute values.
-* In URL paths, `+` and `%20` are equivalent.
+* In a URL query, `+` and `%20` are equivalent to a server that decodes
+  it as form data.  In a URL path they are not: `+` is a plus sign there.
 
 but each addition expands the number of branches through browsers'
 parsers that a sanitized output might trigger.  An attacker only

@@ -37,6 +37,10 @@ import org.owasp.html.Joinable.JoinHelper;
 /**
  * A policy that can be applied to an HTML attribute to decide whether or not to
  * allow it in the output, possibly after transforming its value.
+ * <p>
+ * A policy can be called more than once for an attribute, and for one of an
+ * element that is not written in the end.  So its result must not depend on
+ * earlier calls.
  *
  * @author Mike Samuel (mikesamuel@gmail.com)
  * @see HtmlPolicyBuilder.AttributeBuilder#matching(AttributePolicy)
@@ -44,8 +48,14 @@ import org.owasp.html.Joinable.JoinHelper;
 @TCB public interface AttributePolicy {
 
   /**
-   * @param elementName the lower-case element name.
-   * @param attributeName the lower-case attribute name.
+   * Most names are in lower case.  Some of SVG and MathML, such as
+   * {@code foreignObject} and {@code viewBox}, have capitals if the HTML
+   * spells them just so, and are in lower case otherwise.  A name with a
+   * colon, such as {@code xlink:href}, is spelled as in the HTML.  So a check
+   * on a name must ignore case.
+   *
+   * @param elementName the element name.
+   * @param attributeName the attribute name.
    * @param value the attribute value without quotes and with HTML entities
    *     decoded.
    *
@@ -70,10 +80,10 @@ import org.owasp.html.Joinable.JoinHelper;
      * An ordinary policy rewrites only at its first use, even if it is given
      * again.  Two policies are the same if they are one object or compare
      * equal.  Two lambda expressions with the same code are usually different
-     * policies, but Java does not guarantee that.  If another policy changes the value between uses, the
-     * sanitizer may call the repeated policy again, possibly several times,
-     * to check the result.  It must have no side effects and must not depend
-     * on how often it runs.
+     * policies, but Java does not guarantee that.  If another policy changes
+     * the value between uses, the sanitizer may call the repeated policy again,
+     * possibly several times, to check the result.  It must have no side
+     * effects and must not depend on how often it runs.
      * <p>
      * A recheck can reject the attribute but never rewrites it.  A
      * {@code RuntimeException} during a recheck counts as a rejection.

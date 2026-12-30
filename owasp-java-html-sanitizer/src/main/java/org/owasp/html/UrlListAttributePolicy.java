@@ -36,6 +36,9 @@ final class UrlListAttributePolicy extends PolicyGuard
     this.urlPolicy = urlPolicy;
   }
 
+  /** What each URL has to pass. */
+  AttributePolicy urlPolicy() { return urlPolicy; }
+
   public @Nullable String apply(
       String elementName, String attributeName, String value) {
     StringBuilder sb = new StringBuilder();

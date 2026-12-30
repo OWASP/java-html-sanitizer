@@ -171,8 +171,7 @@ final class HtmlLexer extends AbstractTokenStream {
               if (HtmlTokenType.TEXT == token.type) {
                 // Collapse adjacent text nodes to properly handle
                 //   <a onclick=this.clicked=true>
-                //   <a title=foo bar>
-                token = collapseAttributeName(token);
+                token = collapseUnquotedValue(token);
               }
               // Reclassify as value
               token = HtmlInputSplitter.reclassify(
@@ -200,43 +199,18 @@ final class HtmlLexer extends AbstractTokenStream {
     return collapsed;
   }
 
-  private HtmlToken collapseAttributeName(HtmlToken token) {
-    // We want to collapse tokens into the value that are not parts of an
-    // attribute value.  We should include any space or text adjacent to the
-    // value, but should stop at any of the following constructions:
-    //   space end-of-file              e.g. name=foo_
-    //   space valueless-attrib-name    e.g. name=foo checked
-    //   space tag-end                  e.g. name=foo />
-    //   space text space? '='          e.g. name=foo bar=
-    int nToMerge = 0;
-    for (HtmlToken t; (t = peekToken(nToMerge)) != null;) {
-      if (t.type == HtmlTokenType.IGNORABLE) {
-        HtmlToken tok = peekToken(nToMerge + 1);
-        if (tok == null) { break; }
-        if (tok.type != HtmlTokenType.TEXT) { break; }
-        if (isValuelessAttribute(input.substring(tok.start, tok.end))) {
-          break;
-        }
-        HtmlToken eq = peekToken(nToMerge + 2);
-        if (eq != null && eq.type == HtmlTokenType.IGNORABLE) {
-          eq = peekToken(nToMerge + 3);
-        }
-        if (eq == null || eq.tokenInContextMatches(input, "=")) {
-          break;
-        }
-      } else if (t.type != HtmlTokenType.TEXT) {
-        break;
-      }
-      ++nToMerge;
-    }
-    if (nToMerge == 0) { return token; }
-
+  /**
+   * Joins the text that follows an unquoted attribute value with no space in
+   * between.  A space ends the value, as it does in browsers.
+   */
+  private HtmlToken collapseUnquotedValue(HtmlToken token) {
     int end = token.end;
-    do {
+    for (HtmlToken t; (t = peekToken(0)) != null
+             && t.type == HtmlTokenType.TEXT;) {
       end = readToken().end;
-    } while (--nToMerge > 0);
-
-    return HtmlToken.instance(token.start, end, HtmlTokenType.TEXT);
+    }
+    return end == token.end
+        ? token : HtmlToken.instance(token.start, end, HtmlTokenType.TEXT);
   }
 
   private static HtmlToken join(HtmlToken a, HtmlToken b) {
@@ -264,17 +238,6 @@ final class HtmlLexer extends AbstractTokenStream {
   private void pushbackToken(HtmlToken token) {
     lookahead.addFirst(token);
   }
-
-  /** Can the attribute appear in HTML without a value. */
-  private static boolean isValuelessAttribute(String attribName) {
-    return VALUELESS_ATTRIB_NAMES.contains(canonicalAttributeName(attribName));
-  }
-
-  // From http://issues.apache.org/jira/browse/XALANC-519
-  private static final Set<String> VALUELESS_ATTRIB_NAMES = j8().setOf(
-      "checked", "compact", "declare", "defer", "disabled",
-      "ismap", "multiple", "nohref", "noresize", "noshade",
-      "nowrap", "readonly", "selected");
 
   private static final Set<String> mixedCaseForeignAttributeNames = j8().setOf(
           "attributeName",

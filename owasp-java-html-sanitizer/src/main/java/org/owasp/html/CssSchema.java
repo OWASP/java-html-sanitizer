@@ -32,8 +32,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -57,6 +57,12 @@ public final class CssSchema {
   public static final class Property {
     /** A bitfield of BIT_* constants describing groups of allowed tokens. */
     final int bits;
+    /**
+     * Set by {@link #intersection}.  With both {@link #BIT_URL} and
+     * {@link #BIT_UNRESERVED_WORD} a property allows no quoted string, since it
+     * could be either, so with only one left it must not allow it.
+     */
+    final boolean allowsNoQuotedString;
     /** Specific allowed values. */
     final Set<String> literals;
     /**
@@ -75,7 +81,14 @@ public final class CssSchema {
     public Property(
         int bits, Set<String> literals,
         Map<String, String> fnKeys) {
+      this(bits, literals, fnKeys, false);
+    }
+
+    private Property(
+        int bits, Set<String> literals, Map<String, String> fnKeys,
+        boolean allowsNoQuotedString) {
       this.bits = bits;
+      this.allowsNoQuotedString = allowsNoQuotedString;
       Set<String> literalsBuilder = new HashSet<>();
       for (String literal : literals) {
         literalsBuilder.add(Strings.toLowerCase(literal));
@@ -120,7 +133,7 @@ public final class CssSchema {
     public Property withLiterals(String... extraLiterals) {
       Set<String> widened = new HashSet<>(literals);
       widened.addAll(Arrays.asList(extraLiterals));
-      return new Property(bits, widened, fnKeys);
+      return new Property(bits, widened, fnKeys, allowsNoQuotedString);
     }
 
     /**
@@ -137,7 +150,7 @@ public final class CssSchema {
       for (String unwanted : unwantedLiterals) {
         narrowed.remove(Strings.toLowerCase(unwanted));
       }
-      return new Property(bits, narrowed, fnKeys);
+      return new Property(bits, narrowed, fnKeys, allowsNoQuotedString);
     }
 
     /**
@@ -154,7 +167,7 @@ public final class CssSchema {
     public Property withFunctions(Map<String, String> extraFnKeys) {
       Map<String, String> widened = new HashMap<>(fnKeys);
       widened.putAll(extraFnKeys);
-      return new Property(bits, literals, widened);
+      return new Property(bits, literals, widened, allowsNoQuotedString);
     }
 
     @Override
@@ -168,6 +181,7 @@ public final class CssSchema {
       final int prime = 31;
       int result = 1;
       result = prime * result + bits;
+      result = prime * result + (allowsNoQuotedString ? 1 : 0);
       result = prime * result + ((fnKeys == null) ? 0 : fnKeys.hashCode());
       result = prime * result + ((literals == null) ? 0 : literals.hashCode());
       return result;
@@ -185,7 +199,8 @@ public final class CssSchema {
         return false;
       }
       Property other = (Property) obj;
-      if (bits != other.bits) {
+      if (bits != other.bits
+          || allowsNoQuotedString != other.allowsNoQuotedString) {
         return false;
       }
       if (fnKeys == null) {
@@ -215,19 +230,27 @@ public final class CssSchema {
   public static final int BIT_HASH_VALUE = 2;
   /** A negative quantity: {@code -1px}.  Independent of BIT_QUANTITY. */
   public static final int BIT_NEGATIVE = 4;
-  /** A quoted string: {@code "foo"}. */
+  /**
+   * A quoted string: {@code "foo"}.  Alone it allows nothing: see
+   * {@link #BIT_UNRESERVED_WORD}.  With {@link #BIT_URL} but without
+   * {@link #BIT_UNRESERVED_WORD}, a string is taken as a URL.
+   */
   public static final int BIT_STRING = 8;
   /**
    * A {@code url(...)} value.  Set this only deliberately: CSS URLs are
    * fetched without user interaction, so a property that accepts one is a
-   * loading vector.
+   * loading vector.  Without {@link #BIT_UNRESERVED_WORD}, a quoted string is
+   * taken as a URL too, with or without {@link #BIT_STRING}.
    */
   public static final int BIT_URL = 16;
-  /** A bare word not in the literal set, emitted as a quoted string. */
+  /**
+   * A name in quotes, as for a font.  With {@link #BIT_STRING}, also one
+   * without quotes that is not in the literal set, emitted as a quoted string.
+   * With {@link #BIT_URL} too, one in quotes is dropped.
+   */
   public static final int BIT_UNRESERVED_WORD = 64;
-  /** A unicode range: {@code U+0-7F}. */
+  /** A unicode range: {@code U+0-7F}.  No property accepts one at present. */
   public static final int BIT_UNICODE_RANGE = 128;
-
   static final Property DISALLOWED = new Property(
       0, Collections.emptySet(), Collections.emptyMap());
 
@@ -289,7 +312,10 @@ public final class CssSchema {
    * A schema that represents the union of the input schemas.
    *
    * @return A schema that allows all and only CSS properties that are allowed
-   *    by at least one of the inputs.
+   *    by at least one of the inputs.  If one input defines a name with a
+   *    vendor prefix, such as {@code -webkit-box-shadow}, only definitions of
+   *    that prefixed name count for it.  An input that only has
+   *    {@code box-shadow} adds nothing to {@code -webkit-box-shadow}.
    * <p>Two schemas that define the same property differently cannot be
    * reconciled automatically -- silently picking a winner would hand the
    * caller a policy they did not write -- so this throws instead.  To extend
@@ -332,6 +358,11 @@ public final class CssSchema {
    * wider than any input, whatever the inputs disagree about -- unlike
    * {@link #union}, which refuses to reconcile a disagreement at all.
    *
+   * <p>A schema that does not define a vendor-prefixed name such as
+   * {@code -webkit-mask-image} treats it as the plain {@code mask-image}, and
+   * that is what it contributes here if another input defines the prefixed
+   * name.
+   *
    * <p>This is what {@link PolicyFactory#and} needs: combining two policies
    * narrows what either allows on its own.
    *
@@ -344,21 +375,24 @@ public final class CssSchema {
       throw new IllegalArgumentException("No schemas to intersect");
     }
     if (cssSchemas.length == 1) { return cssSchemas[0]; }
-    Map<String, Property> propertyMapBuilder =
-        new LinkedHashMap<>(cssSchemas[0].properties);
-    for (int i = 1; i < cssSchemas.length; ++i) {
-      Map<String, Property> other = cssSchemas[i].properties;
-      Iterator<Map.Entry<String, Property>> it =
-          propertyMapBuilder.entrySet().iterator();
-      while (it.hasNext()) {
-        Map.Entry<String, Property> e = it.next();
-        Property narrower = other.get(e.getKey());
-        if (narrower == null) {
-          it.remove();
-        } else {
-          e.setValue(intersectProperties(e.getValue(), narrower));
-        }
+    Set<String> names = new LinkedHashSet<>();
+    for (CssSchema cssSchema : cssSchemas) {
+      names.addAll(cssSchema.properties.keySet());
+    }
+    Map<String, Property> propertyMapBuilder = new LinkedHashMap<>();
+    for (String name : names) {
+      // Looked up as a style is, so that a vendor-prefixed name that only some
+      // of the schemas define is held to the plain property of the others.
+      Property common = cssSchemas[0].forKey(name);
+      for (int i = 1; i < cssSchemas.length && common != DISALLOWED; ++i) {
+        Property narrower = cssSchemas[i].forKey(name);
+        common = narrower == DISALLOWED
+            ? DISALLOWED : intersectProperties(common, narrower);
       }
+      // Leaving a prefixed name out does not let it fall back to a wider plain
+      // one: a schema that disallows it disallows the plain name too.  One
+      // with nothing in common stays, as a property that allows nothing.
+      if (common != DISALLOWED) { propertyMapBuilder.put(name, common); }
     }
     return new CssSchema(Collections.unmodifiableMap(propertyMapBuilder));
   }
@@ -377,7 +411,16 @@ public final class CssSchema {
         fnKeys.put(e.getKey(), e.getValue());
       }
     }
-    return new Property(a.bits & b.bits, literals, fnKeys);
+    int bits = a.bits & b.bits;
+    boolean allowsNoQuotedString =
+        a.allowsNoQuotedString || b.allowsNoQuotedString;
+    int either = BIT_URL | BIT_UNRESERVED_WORD;
+    int left = bits & either;
+    if (left != 0 && left != either
+        && ((a.bits & either) == either || (b.bits & either) == either)) {
+      allowsNoQuotedString = true;
+    }
+    return new Property(bits, literals, fnKeys, allowsNoQuotedString);
   }
 
   /**
@@ -407,13 +450,17 @@ public final class CssSchema {
    * <p>{@link #union} refuses to reconcile two definitions of the same
    * property; this is how you say which one wins.  Use it to extend, narrow
    * or replace what a schema -- typically {@link #DEFAULT} -- allows for a
-   * property, without rebuilding the schema from scratch:
+   * property, without rebuilding the schema from scratch.  {@code DEFAULT}
+   * does not allow {@code cursor}, so this takes the built-in definition from
+   * a schema that does:
    *
    * <pre>{@code
+   * CssSchema withCursor = CssSchema.withProperties(
+   *     Collections.singleton("cursor"));
    * CssSchema schema = CssSchema.DEFAULT.withOverrides(
    *     Collections.singletonMap(
    *         "cursor",
-   *         CssSchema.DEFAULT.property("cursor").withLiterals("zoom-in")));
+   *         withCursor.property("cursor").withLiterals("zoom-in")));
    * }</pre>
    *
    * <p>Function keys are resolved against the combined schema, so a property

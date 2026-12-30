@@ -2338,102 +2338,34 @@ final class HtmlEntities {
       sb.append('&');
       return offset + 1;
     }
-    // Cap limit to limit the amount of time spent processing inputs like
-    // &a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a
-    limit = Math.min(limit, offset + (1 + LONGEST_ENTITY_NAME));
 
-    // Now we know where the entity ends, and that there is at least one
-    // character in the entity name
+    // Now we know that there is at least one character in the entity name
     char ch1 = html.charAt(offset + 1);
     char ch2 = html.charAt(offset + 2);
     int codepoint = -1;
     int tail = limit;
     if ('#' == ch1) {
-      // numeric entity
-      if ('x' == ch2 || 'X' == ch2) {
-        if (limit == offset + 3) {  // No digits
-          sb.append('&');
-          return offset + 1;
-        }
-        codepoint = 0;
-        // hex literal
-        digloop:
-        for (int i = offset + 3; i < limit; ++i) {
-          char digit = html.charAt(i);
-          if (!isHtmlIdContinueChar(digit)) {
-            if (i == offset + 3) {
-              codepoint = -1;
-            }
-            if (digit == ';') {
-              i += 1;
-            }
-            tail = i;
-            break;
-          }
-          switch (digit & 0xfff8) {
-            case 0x30: case 0x38: // ASCII 48-57 are '0'-'9'
-              int decDig = digit & 0xf;
-              if (decDig < 10) {
-                codepoint = (codepoint << 4) | decDig;
-              } else {
-                codepoint = -1;
-                break digloop;
-              }
-              break;
-            // ASCII 65-70 and 97-102 are 'A'-'Z' && 'a'-'z'
-            case 0x40: case 0x60:
-              int hexDig = (digit & 0x7);
-              if (hexDig != 0 && hexDig < 7) {
-                codepoint = (codepoint << 4) | (hexDig + 9);
-              } else {
-                codepoint = -1;
-                break digloop;
-              }
-              break;
-            default:
-              codepoint = -1;
-              break digloop;
-          }
-        }
-        if (codepoint > Character.MAX_CODE_POINT) {
-          codepoint = 0xfffd;  // Unknown.
-        }
-      } else {
-        codepoint = 0;
-        // decimal literal
-        digloop:
-        for (int i = offset + 2; i < limit; ++i) {
-          char digit = html.charAt(i);
-          if (!isHtmlIdContinueChar(digit)) {
-            if (i == offset + 2) {
-              codepoint = -1;
-            }
-            if (digit == ';') {
-              i += 1;
-            }
-            tail = i;
-            break;
-          }
-          switch (digit & 0xfff8) {
-            case 0x30: case 0x38: // ASCII 48-57 are '0'-'9'
-              int decDig = digit - '0';
-              if (decDig < 10) {
-                codepoint = (codepoint * 10) + decDig;
-              } else {
-                codepoint = -1;
-                break digloop;
-              }
-              break;
-            default:
-              codepoint = -1;
-              break digloop;
-          }
-        }
-        if (codepoint > Character.MAX_CODE_POINT) {
-          codepoint = 0xfffd;  // Unknown.
-        }
+      // Numeric.  As in browsers, it ends at the first character that is not a
+      // digit, which is part of it only if it is a semicolon.
+      int radix = 'x' == ch2 || 'X' == ch2 ? 16 : 10;
+      int digitsStart = offset + (radix == 16 ? 3 : 2);
+      int i = digitsStart;
+      for (int value = 0; i < limit; ++i) {
+        char digitChar = html.charAt(i);
+        int digit = digitChar < 0x80 ? Character.digit(digitChar, radix) : -1;
+        if (digit < 0) { break; }
+        value = Math.min(value * radix + digit, Character.MAX_CODE_POINT + 1);
+        codepoint = value;
+      }
+      if (i > digitsStart) {
+        tail = i < limit && html.charAt(i) == ';' ? i + 1 : i;
       }
     } else {
+      // Cap limit to limit the amount of time spent processing inputs like
+      // &a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a&a
+      // A numeric reference needs no cap, as it cannot contain an '&'.
+      limit = Math.min(limit, offset + (1 + LONGEST_ENTITY_NAME));
+
       Trie<String> longestDecode = null;
       Trie<String> t = ENTITY_TRIE;
       for (int i = offset + 1; i < limit; ++i) {
@@ -2445,7 +2377,8 @@ final class HtmlEntities {
           tail = i + 1;
         }
       }
-      // Try again, case insensitively.
+      // Try again, case insensitively.  Only a name with its semicolon may
+      // match here: browsers read the "&Not" in "Books&Notebooks" as text.
       if (longestDecode == null) {
         t = ENTITY_TRIE;
         for (int i = offset + 1; i < limit; ++i) {
@@ -2453,7 +2386,7 @@ final class HtmlEntities {
           if ('Z' >= nameChar && nameChar >= 'A') { nameChar |= 32; }
           t = t.lookup(nameChar);
           if (t == null) { break; }
-          if (t.isTerminal() && mayComplete(html, inAttribute, i, limit)) {
+          if (t.isTerminal() && nameChar == ';') {
             longestDecode = t;
             tail = i + 1;
           }
@@ -2467,6 +2400,12 @@ final class HtmlEntities {
     if (codepoint < 0) {
       sb.append('&');
       return offset + 1;
+    }
+    if (codepoint > Character.MAX_CODE_POINT) {
+      // As in browsers.  They also do this for zero, which is dropped here, and
+      // for surrogates.  Some software writes one character as two of those, and
+      // the pair is still read as that character here.
+      codepoint = 0xfffd;
     }
     if (0x80 <= codepoint && codepoint <= 0x9f) {
       // Browsers read a numeric reference in the C1 range as a Windows-1252
@@ -2491,13 +2430,6 @@ final class HtmlEntities {
     '\u0090', '\u2018', '\u2019', '\u201c', '\u201d', '\u2022', '\u2013', '\u2014',
     '\u02dc', '\u2122', '\u0161', '\u203a', '\u0153', '\u009d', '\u017e', '\u0178',
   };
-
-  private static boolean isHtmlIdContinueChar(char ch) {
-    int chLower = ch | 32;
-    return ('0' <= ch && ch <= '9')
-            || ('a' <= chLower && chLower <= 'z')
-            || ('-' == ch);
-  }
 
   /** True if the character at i in html may complete a named character reference */
   private static boolean mayComplete(String html, boolean inAttribute, int i, int limit) {
