@@ -824,4 +824,30 @@ class RepeatedPolicyTest {
         .elAndAttrPolicies.get("img").attrPolicies.get("src");
     return ((JoinedAttributePolicy) p).policies.size();
   }
+
+  /** Each step used to copy the checks of all factories before it. */
+  @Test
+  void joiningManyFactoriesWithOneSharedCheckIsFast() {
+    PolicyFactory all = assertTimeoutPreemptively(
+        Duration.ofSeconds(10), () -> {
+          PolicyFactory joined = new HtmlPolicyBuilder().toFactory();
+          for (int i = 0; i < 400; ++i) {
+            String bad = "bad" + i;
+            joined = joined.and(
+                new HtmlPolicyBuilder()
+                    .allowElements("p")
+                    .allowAttributes("title")
+                    .matching((e, n, v) -> v.equals(bad) ? null : v)
+                    .matching(CHECK)
+                    .globally()
+                    .toFactory());
+          }
+          return joined;
+        });
+    assertEquals("<p>x</p>", all.sanitize("<p title=bad0>x</p>"));
+    assertEquals("<p>x</p>", all.sanitize("<p title=other>x</p>"));
+    assertEquals(
+        "<p title=\"" + OK + "\">x</p>",
+        all.sanitize("<p title=" + OK + ">x</p>"));
+  }
 }

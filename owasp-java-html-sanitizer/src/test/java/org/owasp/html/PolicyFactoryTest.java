@@ -1370,6 +1370,31 @@ final class PolicyFactoryTest {
     assertEquals("Hi", resultString);
   }
 
+  /** A global rejection holds on the elements that its builder allows too. */
+  @Test
+  void testAndKeepsGlobalDisallowOnSharedElements() {
+    PolicyFactory content = new HtmlPolicyBuilder().allowElements("a", "p")
+        .allowAttributes("id", "title").globally()
+        .allowAttributes("name").onElements("a", "p").toFactory();
+    String input = "<a id=\"x\" name=\"x\" title=\"t\">a</a>"
+        + "<p id=\"x\" name=\"x\" title=\"t\">p</p>";
+    String expected = "<a title=\"t\">a</a><p title=\"t\">p</p>";
+    PolicyFactory none = new HtmlPolicyBuilder()
+        .disallowAttributes("id", "name").globally().toFactory();
+    PolicyFactory p = new HtmlPolicyBuilder().allowElements("p")
+        .disallowAttributes("id", "name").globally().toFactory();
+    PolicyFactory both = new HtmlPolicyBuilder().allowElements("a", "p")
+        .allowAttributes("id").onElements("a")
+        .disallowAttributes("id", "name").globally().toFactory();
+    PolicyFactory other = new HtmlPolicyBuilder().allowElements("a", "p")
+        .toFactory();
+    for (PolicyFactory rules : Arrays.asList(
+             none, p, both, none.and(other), p.and(other))) {
+      assertEquals(expected, content.and(rules).sanitize(input));
+      assertEquals(expected, rules.and(content).sanitize(input));
+    }
+  }
+
   static final class SubstringFilter implements AttributePolicy {
     final String substr;
 

@@ -28,14 +28,20 @@
 package org.owasp.html;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.text.Normalizer.Form;
 import java.text.Normalizer;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 final class EncodingTest {
@@ -56,6 +62,12 @@ final class EncodingTest {
         Encoding.decodeHtml(inputHtml, true),
         "inAttribute: " + inputHtml
     );
+  }
+
+  private static String repeat(String s, int n) {
+    StringBuilder sb = new StringBuilder(s.length() * n);
+    while (--n >= 0) { sb.append(s); }
+    return sb.toString();
   }
 
   @Test
@@ -204,6 +216,67 @@ final class EncodingTest {
     assertDecodedHtml("a\ud83f\udffdb", "a\ud83f\udffdb");
   }
 
+  /**
+   * The names that browsers know without a semicolon are case-sensitive, so
+   * "&amp;not" is a reference and "&amp;Not" is text.
+   */
+  @Test
+  void testNamesWithoutASemicolonAreCaseSensitive() {
+    assertDecodedHtml("Books&Notebooks", "Books&Notebooks");
+    assertDecodedHtml("Books\u00acebooks", "Books&notebooks", "Books&notebooks");
+    assertDecodedHtml("a &Not b", "a &Not b");
+    assertDecodedHtml("a \u00ac b", "a &not b");
+    for (String name : new String[] {
+        "Lt", "lT", "Gt", "Amp", "aMP", "Quot", "Copy", "Reg", "Nbsp", "NBSP",
+        "Para", "Sect", "NOT", "eTH", "AELIG", "THorn" }) {
+      assertDecodedHtml("&" + name, "&" + name);
+      assertDecodedHtml("&" + name + " x", "&" + name + " x");
+      assertDecodedHtml("&" + name + "x", "&" + name + "x");
+      assertDecodedHtml("&" + name + "=x", "&" + name + "=x");
+      assertDecodedHtml("&" + name + "&", "&" + name + "&amp;");
+    }
+
+    // Spellings that the standard lists.
+    assertDecodedHtml("<", "&lt");
+    assertDecodedHtml("<", "&LT");
+    assertDecodedHtml(">", "&GT");
+    assertDecodedHtml("\"", "&QUOT");
+    assertDecodedHtml("\u00a9", "&COPY");
+    assertDecodedHtml("\u00ae", "&REG");
+    assertDecodedHtml("\u00d0\u00f0", "&ETH&eth");
+    assertDecodedHtml("\u00c6\u00e6", "&AElig&aelig");
+    assertDecodedHtml("\u00de\u00fe", "&THORN&thorn");
+
+    // With a semicolon, case is still ignored where no name matches as it is.
+    assertDecodedHtml("&", "&Amp;");
+    assertDecodedHtml("\u00a0", "&NBSP;");
+    assertDecodedHtml("\u2209", "&NotIn;");
+    assertDecodedHtml("\u2aec", "&Not;");
+  }
+
+  /** What was text to the sanitizer is text to whatever reads its output. */
+  @Test
+  void testNamesInTheWrongCaseStayTextInTheOutput() {
+    PolicyFactory policy = new HtmlPolicyBuilder()
+        .allowElements("a", "b").allowAttributes("href", "title").globally()
+        .allowUrlProtocols("https").toFactory();
+    String[][] cases = {
+        { "Books&Notebooks", "Books&amp;Notebooks" },
+        { "Books&notebooks", "Books\u00acebooks" },
+        { "&Ltb&Gtx", "&amp;Ltb&amp;Gtx" },
+        { "&LTb&GTx", "&lt;b&gt;x" },
+        { "<b title=\"R&D &Copy\">x</b>",
+          "<b title=\"R&amp;D &amp;Copy\">x</b>" },
+        { "<a href=\"?a&Lt\">x</a>", "<a href=\"?a&amp;Lt\">x</a>" },
+        { "<a href=\"?a&Reg=1&Copy=2\">x</a>",
+          "<a href=\"?a&amp;Reg&#61;1&amp;Copy&#61;2\">x</a>" },
+    };
+    for (String[] c : cases) {
+      assertEquals(c[1], policy.sanitize(c[0]), c[0]);
+      assertEquals(c[1], policy.sanitize(c[1]), c[1]);
+    }
+  }
+
   @Test
   void testC1NumericReferencesDecodeAsWindows1252() {
     // https://html.spec.whatwg.org/multipage/parsing.html#numeric-character-reference-end-state
@@ -228,6 +301,108 @@ final class EncodingTest {
         assertDecodedHtml("", "&#x" + Integer.toHexString(b) + ";");
       }
     }
+  }
+
+  /**
+   * All digits count, however many there are, and a number that stands for no
+   * character is read as U+FFFD, as browsers do.
+   */
+  @Test
+  void testNumericReferencesOutOfRange() {
+    // https://html.spec.whatwg.org/multipage/parsing.html#numeric-character-reference-end-state
+    String zeros = repeat("0", 100);
+    String[] replaced = {
+        // Above U+10FFFF.
+        "1114112", "x110000", "9999999", "xffffff",
+        // These wrapped around to "A", "<", NUL or a negative number.
+        "4294967361", "4294967356", "4294967296", "2147483648", "4294967295",
+        "18446744073709551681",
+        "x100000041", "x10000003c", "x100000000", "x80000000", "xffffffff",
+        "x10000000000000041",
+        "4294967361" + zeros, "x1" + zeros + "41", "1" + zeros + "65",
+        repeat("9", 1000), "x" + repeat("f", 1000),
+    };
+    for (String number : replaced) {
+      assertDecodedHtml("\ufffd", "&#" + number + ";");
+      assertDecodedHtml("\ufffd", "&#" + number);
+      assertDecodedHtml("a\ufffd b", "a&#" + number + "; b");
+      assertDecodedHtml("a\ufffd b", "a&#" + number + " b");
+      assertDecodedHtml("\ufffd<", "&#" + number + "&lt;");
+    }
+    // Unlike in browsers, zero is dropped, and two halves make a character.
+    for (String zero : new String[] { "0", "000", zeros, "x0", "X" + zeros }) {
+      assertDecodedHtml("a b", "a&#" + zero + "; b");
+    }
+    assertDecodedHtml("\ud83d\ude00", "&#xd83d;&#xde00;");
+    assertDecodedHtml("\ud83d\ude00", "&#55357;&#56832;");
+
+    for (int nZeros : new int[] { 0, 1, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+                                  1000 }) {
+      String pad = repeat("0", nZeros);
+      assertDecodedHtml("A", "&#" + pad + "65;");
+      assertDecodedHtml("A", "&#" + pad + "65");
+      assertDecodedHtml("Az", "&#x" + pad + "41;z");
+      assertDecodedHtml("A;", "&#x" + pad + "41;;");
+      assertDecodedHtml("\u20ac", "&#x" + pad + "80;");
+      assertDecodedHtml("\ud83d\ude00", "&#x" + pad + "1f600;");
+      assertDecodedHtml("\udbff\udffd", "&#" + pad + "1114109;");
+      // A letter ends the digits.
+      assertDecodedHtml("Az;", "&#" + pad + "65z;");
+      assertDecodedHtml("Az;", "&#x" + pad + "41z;");
+    }
+  }
+
+  /** Every number is read as an independent, much slower reading has it. */
+  @Test
+  void testRandomNumericReferences() {
+    long seed = Long.getLong("junit.seed", System.currentTimeMillis());
+    Random rnd = new Random(seed);
+    for (int run = 0; run < 100000; ++run) {
+      BigInteger number = new BigInteger(rnd.nextInt(70), rnd);
+      int cp = number.bitLength() > 21 ? -1 : number.intValue();
+      if (0x7f <= cp && cp < 0xa0) { continue; }  // Tested above.
+      String want = cp < 0 || cp > 0x10ffff
+          ? "\ufffd"
+          : Encoding.stripBannedCodeunits(new String(Character.toChars(cp)));
+      String pad = repeat("0", rnd.nextInt(40));
+      String message = "seed " + seed + " number " + number;
+      for (String ref : new String[] {
+          "&#" + pad + number, "&#x" + pad + number.toString(16),
+          "&#X" + pad + number.toString(16).toUpperCase(Locale.ROOT) }) {
+        assertEquals(want, Encoding.decodeHtml(ref + ";", false), message);
+        assertEquals(want, Encoding.decodeHtml(ref, true), message);
+      }
+    }
+  }
+
+  @Test
+  void testManyDigitsInLinearTime() {
+    final int n = 1 << 20;
+    String zeros = repeat("0", n);
+    String[][] cases = {
+        { "&#" + zeros + "65;", "A" },
+        { "&#x" + zeros + "41;", "A" },
+        { "&#" + repeat("9", n) + ";", "\ufffd" },
+        { "&#x" + repeat("f", n), "\ufffd" },
+        { "&#" + zeros + "z", "z" },
+        { "&#x" + zeros + "z", "z" },
+        { repeat("&#", n), repeat("&#", n) },
+        { repeat("&#x", n), repeat("&#x", n) },
+        { repeat("&#0z", n), repeat("z", n) },
+        { repeat("&#65", n), repeat("A", n) },
+        { repeat("&a", n), repeat("&a", n) },
+    };
+    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+      for (String[] c : cases) {
+        // Not assertEquals, whose message would hold both long strings.
+        assertTrue(
+            c[1].equals(Encoding.decodeHtml(c[0], false)),
+            c[0].substring(0, 10));
+        assertTrue(
+            c[1].equals(Encoding.decodeHtml(c[0], true)),
+            c[0].substring(0, 10));
+      }
+    });
   }
 
   @Test
@@ -454,5 +629,25 @@ final class EncodingTest {
     StringBuilder pcdata = new StringBuilder();
     Encoding.encodePcdataOnto("a\r\nb\rc", pcdata);
     assertEquals("a\nb\nc", pcdata.toString());
+  }
+
+  /** Browsers end a number at the first character that is not a digit. */
+  @Test
+  void testNumericReferencesWithoutSemicolon() {
+    String[][] cases = {
+        {"don&#8217t", "don\u2019t"},
+        {"&#x41g&#65g&#x41;g&#65;;", "AgAgAgA;"},
+        {"&#60b&#x3cb", "<b\u03cb"},
+        {"&#65-&#65=&#65&#66", "A-A=AB"},
+        {"&#65", "A"},
+        {"&#x&#x;&#;&#&#g", "&#x&#x;&#;&#&#g"},
+    };
+    for (String[] c : cases) {
+      assertEquals(c[1], Encoding.decodeHtml(c[0], false), c[0]);
+      assertEquals(c[1], Encoding.decodeHtml(c[0], true), c[0]);
+    }
+    PolicyFactory p = Sanitizers.LINKS;
+    assertEquals("x", p.sanitize("<a href=\"&#106avascript:alert(1)\">x</a>"));
+    assertEquals("&lt;b&gt;x", p.sanitize("&#60b>x"));
   }
 }

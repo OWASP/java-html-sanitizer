@@ -30,8 +30,10 @@ package org.owasp.html;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -41,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class CssSchemaTest {
@@ -407,6 +410,283 @@ final class CssSchemaTest {
     assertFalse(
         CssSchema.intersection(CssSchema.DEFAULT, noRgb)
             .property("color").fnKeys().containsKey("rgb("));
+  }
+
+  private static final CssSchema.Property NO_URL = new CssSchema.Property(
+      CssSchema.BIT_QUANTITY, Collections.singleton("none"),
+      Collections.<String, String>emptyMap());
+
+  private static final CssSchema.Property WITH_URL = new CssSchema.Property(
+      CssSchema.BIT_QUANTITY | CssSchema.BIT_URL,
+      new HashSet<>(Arrays.asList("none", "auto")),
+      Collections.<String, String>emptyMap());
+
+  private static final CssSchema.Property ONLY_URL = new CssSchema.Property(
+      CssSchema.BIT_URL, Collections.<String>emptySet(),
+      Collections.<String, String>emptyMap());
+
+  private static final CssSchema.Property NOTHING = new CssSchema.Property(
+      0, Collections.<String>emptySet(),
+      Collections.<String, String>emptyMap());
+
+  private static CssSchema schemaOf(Object... namesAndProperties) {
+    Map<String, CssSchema.Property> m = new HashMap<>();
+    for (int i = 0; i < namesAndProperties.length; i += 2) {
+      m.put((String) namesAndProperties[i],
+            (CssSchema.Property) namesAndProperties[i + 1]);
+    }
+    return CssSchema.withProperties(m);
+  }
+
+  private static PolicyFactory stylingWithUrls(CssSchema schema) {
+    return new HtmlPolicyBuilder().allowElements("p").allowStyling(schema)
+        .allowUrlsInStyles(AttributePolicy.IDENTITY_ATTRIBUTE_POLICY)
+        .toFactory();
+  }
+
+  /**
+   * A vendor-prefixed name that one schema defines is looked up in the others
+   * with their fallback to the plain name.  The entry used to be lost, and
+   * the prefixed name then fell back to the wider plain property.
+   */
+  /** With words and URLs it can be either, so such a property allows none. */
+  @Test
+  void testIntersectionAllowsNoQuotedStringThatOneSchemaDrops() {
+    CssSchema both = quotable(
+        "mask-image", CssSchema.BIT_URL | CssSchema.BIT_UNRESERVED_WORD);
+    CssSchema all = quotable(
+        "mask-image", CssSchema.BIT_URL | CssSchema.BIT_UNRESERVED_WORD
+        | CssSchema.BIT_QUANTITY);
+    CssSchema url = quotable("-webkit-mask-image", CssSchema.BIT_URL);
+    String quoted =
+        "<p style=\"-webkit-mask-image:'https://a.example/b'\">x</p>";
+    String plain =
+        "<p style=\"-webkit-mask-image:url(https://a.example/b)\">x</p>";
+    String kept = "<p style=\"-webkit-mask-image:"
+        + "url(&#39;https://a.example/b&#39;)\">x</p>";
+    assertEquals("<p>x</p>", styles(both).sanitize(quoted));
+    assertEquals(kept, styles(url).sanitize(quoted));
+    for (CssSchema schema : new CssSchema[] {
+             CssSchema.intersection(both, url),
+             CssSchema.intersection(url, both),
+             CssSchema.intersection(all, both, url),
+             CssSchema.intersection(CssSchema.intersection(url, both), url),
+         }) {
+      assertEquals("<p>x</p>", styles(schema).sanitize(quoted));
+      assertEquals(kept, styles(schema).sanitize(plain));
+    }
+    assertEquals(
+        "<p>x</p>", styles(both).and(styles(url)).sanitize(quoted));
+    // What is the same as before is still equal, so a union accepts it.
+    assertEquals(
+        both.property("mask-image"),
+        CssSchema.union(both, CssSchema.intersection(both, all))
+            .property("mask-image"));
+  }
+
+  private static CssSchema quotable(String name, int bits) {
+    return CssSchema.withProperties(Collections.singletonMap(
+        name,
+        new CssSchema.Property(
+            bits, Collections.emptySet(), Collections.emptyMap())));
+  }
+
+  private static PolicyFactory styles(CssSchema schema) {
+    return new HtmlPolicyBuilder().allowElements("p").allowStyling(schema)
+        .allowUrlsInStyles(AttributePolicy.IDENTITY_ATTRIBUTE_POLICY)
+        .allowUrlProtocols("https").toFactory();
+  }
+
+  @Test
+  void testIntersectionHonorsTheVendorPrefixFallback() {
+    CssSchema a = schemaOf("mask-image", WITH_URL, "-webkit-mask-image", NO_URL);
+    CssSchema b = schemaOf("mask-image", WITH_URL);
+    CssSchema c = schemaOf(
+        "mask-image", WITH_URL, "-webkit-mask-image", WITH_URL);
+    for (CssSchema both : new CssSchema[] {
+        CssSchema.intersection(a, b), CssSchema.intersection(b, a),
+        CssSchema.intersection(a, b, c), CssSchema.intersection(b, c, a),
+        CssSchema.intersection(CssSchema.intersection(b, c), a),
+        CssSchema.intersection(b, CssSchema.intersection(a, c)) }) {
+      assertEquals(NO_URL, both.forKey("-webkit-mask-image"));
+      assertEquals(NO_URL, both.property("-webkit-mask-image"));
+      assertEquals(WITH_URL, both.forKey("mask-image"));
+      // Prefixes that no schema names still fall back.
+      assertEquals(WITH_URL, both.forKey("-moz-mask-image"));
+      String css = "-webkit-mask-image:url(x);-moz-mask-image:url(x)";
+      assertEquals(
+          "-moz-mask-image:url('x')",
+          new StylingPolicy(both, url -> url).sanitizeCssProperties(css));
+    }
+
+    // Combining factories intersects their schemas.
+    PolicyFactory narrow = stylingWithUrls(a);
+    PolicyFactory wide = stylingWithUrls(b);
+    String html = "<p style=\"-webkit-mask-image:url(/x)\">t</p>";
+    assertEquals("<p>t</p>", narrow.sanitize(html));
+    assertEquals("<p>t</p>", narrow.and(wide).sanitize(html));
+    assertEquals("<p>t</p>", wide.and(narrow).sanitize(html));
+
+    // Only the prefixed name is common to both.
+    CssSchema prefixedOnly = schemaOf("-webkit-mask-image", NO_URL);
+    for (CssSchema both : new CssSchema[] {
+        CssSchema.intersection(prefixedOnly, b),
+        CssSchema.intersection(b, prefixedOnly) }) {
+      assertEquals(
+          Collections.singleton("-webkit-mask-image"),
+          both.allowedProperties());
+      assertSame(CssSchema.DISALLOWED, both.forKey("mask-image"));
+      assertSame(CssSchema.DISALLOWED, both.forKey("-moz-mask-image"));
+    }
+  }
+
+  /**
+   * Where the schemas agree on nothing for a prefixed name but do on the
+   * plain one, the prefixed name must not fall back to it.  It keeps an entry
+   * that allows nothing, as a plain name with nothing in common does, and so
+   * does every schema derived from the intersection.
+   */
+  @Test
+  void testIntersectionBlocksTheFallbackOfAPrefixedNameNotInCommon() {
+    CssSchema.Property onlyQuantity = new CssSchema.Property(
+        CssSchema.BIT_QUANTITY, Collections.<String>emptySet(),
+        Collections.<String, String>emptyMap());
+    CssSchema a = schemaOf(
+        "mask-image", WITH_URL, "-webkit-mask-image", onlyQuantity);
+    CssSchema b = schemaOf(
+        "mask-image", WITH_URL, "-webkit-mask-image", ONLY_URL);
+    CssSchema c = schemaOf("mask-image", WITH_URL);
+    CssSchema width = CssSchema.withProperties(Arrays.asList("width"));
+    CssSchema both = CssSchema.intersection(a, b);
+    for (CssSchema s : new CssSchema[] {
+        both, CssSchema.intersection(b, a),
+        CssSchema.intersection(a, c, b),
+        CssSchema.intersection(c, both), CssSchema.intersection(both, c),
+        CssSchema.union(both, width),
+        both.withOverrides(Collections.singletonMap("width", NO_URL)) }) {
+      assertEquals(NOTHING, s.forKey("-webkit-mask-image"));
+      assertEquals(NOTHING, s.property("-webkit-mask-image"));
+      assertTrue(s.allowedProperties().contains("-webkit-mask-image"));
+      assertTrue(s.allowedProperties().contains("mask-image"));
+      assertEquals(WITH_URL, s.forKey("-moz-mask-image"));
+      for (String name : s.allowedProperties()) {
+        assertNotSame(null, s.property(name), name);
+      }
+      assertThrows(
+          UnsupportedOperationException.class,
+          () -> s.allowedProperties().remove("mask-image"));
+      assertEquals(
+          "mask-image:url('x')",
+          new StylingPolicy(s, url -> url).sanitizeCssProperties(
+              "-webkit-mask-image:url(x) 4px;mask-image:url(x)"));
+    }
+    // An override brings the prefixed name back.
+    assertEquals(
+        NO_URL,
+        both.withOverrides(
+            Collections.singletonMap("-webkit-mask-image", NO_URL))
+            .property("-webkit-mask-image"));
+  }
+
+  /** The key for a function's arguments falls back in the same way. */
+  @Test
+  void testIntersectionHonorsTheFallbackOfFunctionKeys() {
+    CssSchema.Property viaPrefixedKey = new CssSchema.Property(
+        0, Collections.<String>emptySet(),
+        Collections.singletonMap("image(", "-webkit-image()"));
+    CssSchema a = schemaOf(
+        "content", viaPrefixedKey, "image()", WITH_URL,
+        "-webkit-image()", NO_URL);
+    CssSchema b = schemaOf(
+        "content", viaPrefixedKey, "image()", WITH_URL,
+        "-webkit-image()", ONLY_URL);
+    CssSchema c = schemaOf(
+        "content", viaPrefixedKey, "image()", WITH_URL,
+        "-webkit-image()", WITH_URL);
+    CssSchema plainOnly = schemaOf("image()", WITH_URL);
+    for (CssSchema both : new CssSchema[] {
+        CssSchema.intersection(a, c), CssSchema.intersection(c, a),
+        CssSchema.intersection(a, plainOnly),
+        CssSchema.intersection(plainOnly, a) }) {
+      assertEquals(NO_URL, both.forKey("-webkit-image()"));
+    }
+    for (CssSchema none : new CssSchema[] {
+        CssSchema.intersection(a, b), CssSchema.intersection(b, c, a) }) {
+      assertEquals(NOTHING, none.forKey("-webkit-image()"));
+      // Both allow the function, but no argument in common.
+      assertEquals(
+          "content:image( )",
+          new StylingPolicy(none, url -> url).sanitizeCssProperties(
+              "content:image(url(x) 4px)"));
+    }
+  }
+
+  /**
+   * Compares the intersection of random schemas with what each of them
+   * accepts, for names with and without a vendor prefix.
+   */
+  @Test
+  void testIntersectionAcceptsWhatEveryRandomSchemaAccepts() {
+    long seed = Long.getLong("junit.seed", System.currentTimeMillis());
+    Random rnd = new Random(seed);
+    String[] names = {
+        "x", "-webkit-x", "-moz-x", "-ms-x", "-o-x", "-khtml-x", "x()",
+        "-webkit-x()", "y", "-webkit-y" };
+    int[] bits = {
+        CssSchema.BIT_QUANTITY, CssSchema.BIT_URL, CssSchema.BIT_HASH_VALUE };
+    String[] literals = { "auto", "none" };
+    for (int run = 0; run < 5000; ++run) {
+      CssSchema[] in = new CssSchema[2 + rnd.nextInt(3)];
+      for (int i = 0; i < in.length; ++i) {
+        Map<String, CssSchema.Property> m = new HashMap<>();
+        for (String name : names) {
+          if (rnd.nextInt(3) == 0) { continue; }
+          int b = 0;
+          for (int bit : bits) { if (rnd.nextBoolean()) { b |= bit; } }
+          Set<String> l = new HashSet<>();
+          for (String s : literals) { if (rnd.nextBoolean()) { l.add(s); } }
+          m.put(name, new CssSchema.Property(
+              b, l, Collections.<String, String>emptyMap()));
+        }
+        in[i] = CssSchema.withProperties(m);
+      }
+      CssSchema all = CssSchema.intersection(in);
+      CssSchema nested = in[0];
+      for (int i = 1; i < in.length; ++i) {
+        nested = CssSchema.intersection(nested, in[i]);
+      }
+      for (String name : names) {
+        int wantBits = -1;
+        Set<String> wantLiterals = new HashSet<>(Arrays.asList(literals));
+        for (CssSchema s : in) {
+          wantBits &= s.forKey(name).bits;
+          wantLiterals.retainAll(s.forKey(name).literals);
+        }
+        String message = name + " run " + run + " seed " + seed;
+        for (CssSchema got : new CssSchema[] { all, nested }) {
+          assertEquals(wantBits, got.forKey(name).bits, message);
+          assertEquals(wantLiterals, got.forKey(name).literals, message);
+          assertEquals(
+              got.allowedProperties().contains(name),
+              got.property(name) != null, message);
+        }
+      }
+    }
+  }
+
+  /** Bits that have no meaning change nothing. */
+  @Test
+  void testPropertyWithAllBitsButOne() {
+    CssSchema schema = CssSchema.withProperties(Collections.singletonMap(
+        "font-family",
+        new CssSchema.Property(
+            ~CssSchema.BIT_URL, Collections.singleton(","),
+            Collections.emptyMap())));
+    assertEquals(
+        "<p style=\"font-family:&#39;Open Sans&#39; , &#39;Arial&#39;\">x</p>",
+        new HtmlPolicyBuilder().allowElements("p").allowStyling(schema)
+            .toFactory()
+            .sanitize("<p style=\"font-family:'Open Sans', Arial\">x</p>"));
   }
 
   @Test

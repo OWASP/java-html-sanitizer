@@ -1254,6 +1254,54 @@ class HtmlPolicyBuilderTest {
     }
   }
 
+  /** On Java 10 and later a repeated value used to throw. */
+  @Test
+  void testMatchingAcceptsRepeatedValues() {
+    String[][] lists = {
+        { "rtl", "rtl" }, { "rtl", "ltr", "rtl" },
+        { "ltr", "rtl", "auto", "rtl", "ltr" },
+    };
+    for (String[] values : lists) {
+      for (boolean ignoreCase : new boolean[] { false, true }) {
+        HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+            .allowElements("p")
+            .allowAttributes("dir").matching(ignoreCase, values)
+            .onElements("p");
+        assertEquals(
+            "<p dir=\"rtl\">Hi</p>", apply(b, "<p dir=\"rtl\">Hi</p>"));
+        assertEquals("<p>Hi</p>", apply(b, "<p dir=\"x\">Hi</p>"));
+      }
+    }
+  }
+
+  /** The other methods that take a list of names never minded repetition. */
+  @Test
+  void testRepeatedNamesAreAccepted() {
+    HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+        .allowElements("a", "p", "a", "p")
+        .disallowElements("b", "b")
+        .allowTextIn("p", "p")
+        .disallowTextIn("i", "i")
+        .allowWithoutAttributes("a", "a")
+        .allowAttributes("href", "title", "href").onElements("a", "a")
+        .disallowAttributes("id", "id").globally()
+        .allowUrlProtocols("https", "https")
+        .disallowUrlProtocols("http", "http")
+        .requireRelsOnLinks("nofollow", "ugc", "nofollow")
+        .skipRelsOnLinks("noopener", "noreferrer", "noopener")
+        .allowStyling(CssSchema.withProperties(
+            Arrays.asList("color", "color")));
+    assertEquals(
+        "<p style=\"color:red\"><a href=\"https://x.example/\""
+        + " title=\"t\" rel=\"nofollow ugc\">y</a></p>",
+        apply(b, "<p id=i style=color:red>"
+            + "<a href=https://x.example/ title=t>y</a></p>"));
+    assertEquals(
+        2, new CssSchema.Property(0, j8().setOf(), Collections.emptyMap())
+            .withLiterals("x", "y", "x").withoutLiterals("z", "z")
+            .literals.size());
+  }
+
   /**
    * The duplicate-attribute scan walks a flat list of alternating names and
    * values, so it has to compare names against names.  It used to compare
@@ -2766,6 +2814,65 @@ class HtmlPolicyBuilderTest {
   }
 
   /**
+   * Allowing an element allows text in it unless something disallows the
+   * element, whichever call comes first.  An element allowed and then
+   * disallowed used to keep the grant, which cancelled the other factory's
+   * {@code disallowTextIn}.  An explicit {@code allowTextIn} or
+   * {@code disallowTextIn} decides in every order, the last one if there are
+   * several.
+   */
+  @Test
+  void testImplicitTextGrantDoesNotDependOnCallOrder() {
+    PolicyFactory noText = new HtmlPolicyBuilder()
+        .disallowTextIn("p").toFactory();
+    String html = "<p>x</p>";
+    // Every sequence of up to four of the calls: + and - allow and disallow
+    // the element, T and t allow and disallow text in it.
+    List<String> sequences = new ArrayList<>();
+    sequences.add("");
+    for (int i = 0; i < sequences.size(); ++i) {
+      String calls = sequences.get(i);
+      if (calls.length() < 4) {
+        for (char call : "+-Tt".toCharArray()) { sequences.add(calls + call); }
+      }
+      HtmlPolicyBuilder b = new HtmlPolicyBuilder();
+      Boolean explicit = null;
+      for (char call : calls.toCharArray()) {
+        switch (call) {
+          case '+': b.allowElements("p"); break;
+          case '-': b.disallowElements("p"); break;
+          case 'T': b.allowTextIn("p"); explicit = true; break;
+          default: b.disallowTextIn("p"); explicit = false; break;
+        }
+      }
+      PolicyFactory f = b.toFactory();
+      boolean kept = calls.indexOf('+') >= 0 && calls.indexOf('-') < 0;
+      String open = kept ? "<p>" : "";
+      String close = kept ? "</p>" : "";
+      // Text in an element that is dropped stays unless it is disallowed.
+      boolean text = explicit == null || explicit;
+      assertEquals(open + (text ? "x" : "") + close, f.sanitize(html), calls);
+      // Only a grant cancels the other factory's disallowTextIn.
+      boolean grant = explicit != null ? explicit : kept;
+      String want = open + (grant ? "x" : "") + close;
+      assertEquals(want, f.and(noText).sanitize(html), calls);
+      assertEquals(want, noText.and(f).sanitize(html), calls);
+    }
+  }
+
+  /** Calls after {@code toFactory} count for the next factory only. */
+  @Test
+  void testImplicitTextGrantOfAReusedBuilder() {
+    HtmlPolicyBuilder b = new HtmlPolicyBuilder().allowElements("p");
+    PolicyFactory noText = new HtmlPolicyBuilder()
+        .disallowTextIn("p").toFactory();
+    PolicyFactory before = b.toFactory();
+    PolicyFactory after = b.disallowElements("p").toFactory();
+    assertEquals("<p>x</p>", before.and(noText).sanitize("<p>x</p>"));
+    assertEquals("", after.and(noText).sanitize("<p>x</p>"));
+  }
+
+  /**
    * A kept element is judged by the name it was kept under, so a policy that
    * renames {@code span} to {@code div} would otherwise honour
    * {@code disallowTextIn("span")} only when the span happened to be dropped.
@@ -3792,6 +3899,26 @@ class HtmlPolicyBuilderTest {
             Duration.ofSeconds(20), () -> policy.sanitize(srcset)));
   }
 
+  /** The short form of the three marker properties is treated like them. */
+  @Test
+  void testMarkerIsTreatedLikeMarkerStart() {
+    HtmlPolicyBuilder b = new HtmlPolicyBuilder()
+        .allowElements("svg", "path", "set")
+        .allowAttributes("marker").globally()
+        .allowAttributes("attributeName", "to").onElements("set")
+        .allowUrlProtocols("https");
+    assertEquals(
+        "<svg><path></path></svg>",
+        apply(b, "<svg><path marker=\"url(https://x.example/m.svg#m)\"/></svg>"));
+    assertEquals(
+        "<svg><path marker=\"url(&#39;#m&#39;)\"></path></svg>",
+        apply(b, "<svg><path marker=\"url(#m)\"/></svg>"));
+    assertEquals(
+        "<svg><set to=\"url(https://x.example/m.svg#m)\"></set></svg>",
+        apply(b, "<svg><set attributeName=\"marker\""
+            + " to=\"url(https://x.example/m.svg#m)\"/></svg>"));
+  }
+
   /** The SVG presentation attributes whose CSS value can hold url(...). */
   private static final String[] PRESENTATION_URL_ATTRIBUTES = {
       "fill", "stroke", "filter", "clip-path", "mask", "marker-start",
@@ -4175,5 +4302,114 @@ class HtmlPolicyBuilderTest {
     HtmlSanitizer.sanitize(
         src, factory.apply(renderer), factory.preprocessor());
     return sb.toString();
+  }
+
+  /** Browsers open such an SVG link in a new window. */
+  @Test
+  void testXlinkShowNewIsTreatedAsATarget() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("svg", "a", "set")
+        .allowAttributes("href", "rel").onElements("a")
+        .allowAttributes("xlink:show", "class", "attributeName", "to").globally()
+        .allowUrlProtocols("https")
+        .toFactory();
+    String[][] cases = {
+        {"xlink:show=\"new\"", " rel=\"noopener noreferrer\""},
+        {"xlink:show=\" New \"", " rel=\"noopener noreferrer\""},
+        {"xlink:show=\"new\" rel=\"opener\"", null},
+        {"xlink:show=\"replace\"", ""},
+    };
+    for (String[] c : cases) {
+      String a = "<svg><a href=\"https://a.example/\" " + c[0];
+      assertEquals(
+          c[1] == null
+              ? a.replace("\"opener", "\"opener noopener noreferrer") + "></a></svg>"
+              : a + c[1] + "></a></svg>",
+          p.sanitize(a + "></a></svg>"), c[0]);
+    }
+    assertEquals(
+        "<svg><set attributeName=\"class\" to=\"new\"></set>"
+        + "<set to=\"new\"></set></svg>",
+        p.sanitize("<svg><set attributeName=class to=new></set>"
+            + "<set attributeName=xlink:show to=new></set></svg>"));
+  }
+
+  @Test
+  void testEnvironmentMapOfModelIsAUrl() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("model")
+        .allowAttributes("src", "environmentmap").onElements("model")
+        .allowOnlyRelativeUrls()
+        .toFactory();
+    assertEquals(
+        "<model src=\"a.usdz\"></model>",
+        p.sanitize("<model src=a.usdz environmentmap=https://b.example/c.hdr>"));
+    assertEquals(
+        "<model environmentmap=\"c.hdr\"></model>",
+        p.sanitize("<model src=//b.example/ environmentmap=c.hdr>"));
+  }
+
+  /** Browsers compare what follows the hash with map names as it is. */
+  /** The renderer would leave them out, and so name another map. */
+  @Test
+  void testUsemapWithCharactersThatAreLeftOutIsDropped() {
+    for (String name : new String[] {
+             "#a\u0000b", "#a\u007fb", "#a\u0081b", "#a\ud800b", "#a\ufdd0b",
+         }) {
+      PolicyFactory p = new HtmlPolicyBuilder()
+          .allowElements("img")
+          .allowAttributes("usemap")
+          .matching((elementName, attributeName, value) -> name)
+          .onElements("img")
+          .toFactory();
+      assertEquals("", p.sanitize("<img usemap=\"#x\">"));
+    }
+  }
+
+  @Test
+  void testUsemapKeepsTheNameOfTheMap() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("img")
+        .allowAttributes("usemap").onElements("img")
+        .toFactory();
+    String[][] cases = {
+        {"#my map(1)", "#my map(1)"},
+        {" #a ", "#a"},
+        {"javascript:x#a", null},
+        {"a b#c", "a%20b#c"},
+        // Browsers do the same to the name of the map.
+        {"#a\r\nb\rc\nd", "#a\nb\nc\nd"},
+    };
+    for (String[] c : cases) {
+      assertEquals(
+          c[1] == null ? "" : "<img usemap=\"" + c[1] + "\" />",
+          p.sanitize("<img usemap=\"" + c[0] + "\">"), c[0]);
+    }
+  }
+
+  @Test
+  void testCommasOfDataUrlsInSrcset() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("img")
+        .allowAttributes("srcset").onElements("img")
+        .allowUrlProtocols("data", "https")
+        .toFactory();
+    String[][] cases = {
+        {"data:image/gif;base64,R0lG 1x , DATA:image/png,a,b 2x",
+         "data:image/gif;base64,R0lG 1x , DATA:image/png,a,b 2x"},
+        {"https://a.example/a,b 1x", "https://a.example/a%2cb 1x"},
+        // Browsers end the first URL at this comma too.
+        {"data:image/gif, b.png", "data:image/gif , b.png"},
+        // And here, so 1x is the next URL.
+        {"data:image/gif,a, 1x", "data:image/gif,a , 1x"},
+        {"data:image/gif,a,", null},
+        {"data:image/gif;base64,R0lG", "data:image/gif;base64,R0lG"},
+    };
+    for (String[] c : cases) {
+      String out = p.sanitize("<img srcset=\"" + c[0] + "\">");
+      assertEquals(
+          c[1] == null ? "" : "<img srcset=\"" + c[1] + "\" />", out, c[0]);
+      assertEquals(out, p.sanitize(out), c[0]);
+    }
   }
 }

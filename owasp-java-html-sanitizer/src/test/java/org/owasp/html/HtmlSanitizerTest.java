@@ -8281,6 +8281,11 @@ class HtmlSanitizerTest {
             + "></tr></tbody></table>");
       }
     }
+    // In a section it stays in the table, and the next pass moves it.
+    String inSection = "<table><tbody><template><colgroup>x";
+    assertEquals(
+        Sanitizers.TABLES.sanitize(inSection.replace("<template>", "")),
+        Sanitizers.TABLES.sanitize(Sanitizers.TABLES.sanitize(inSection)));
     // The template's place is judged in the output: under a container the
     // policy drops, the caption gets its table there.  A formatting
     // element the policy keeps is the container in the output, and a
@@ -9369,6 +9374,701 @@ class HtmlSanitizerTest {
         "<foo><b>x</foo></b>y", "<div><b>x</div></b><p>y</p>" }) {
       assertEquals(parseAsBrowser(input), parseAsBrowser(p.sanitize(input)),
           input);
+    }
+  }
+
+  /** Each cell used to open a table, tbody and row inside the one before. */
+  @Test
+  void testTablePartsEmittedAsTablesDoNotNestInEachOther() {
+    String[] parts = {"table", "tbody", "thead", "tr", "td"};
+    String[] repeated = {"<td>x", "<tr>x", "<tbody><td>x", "<table><tr>x"};
+    for (String from : parts) {
+      for (String to : parts) {
+        if (from.equals(to)) { continue; }
+        PolicyFactory p = new HtmlPolicyBuilder()
+            .allowElements(parts)
+            .allowElements((name, attrs) -> to, from)
+            .toFactory();
+        for (String s : repeated) {
+          String html = repeat(s, 400);
+          int length = p.sanitize(html).length();
+          assertTrue(
+              length < 15 * html.length(),
+              from + " as " + to + ": " + s + " " + length);
+        }
+      }
+    }
+  }
+
+  @Test
+  void testPreprocessorMayPassAListOfFixedSize() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("a")
+        .allowAttributes("href", "target").onElements("a")
+        .allowStandardUrlProtocols()
+        .requireRelNofollowOnLinks()
+        .withPreprocessor(r -> new HtmlStreamEventReceiverWrapper(r) {
+          @Override
+          public void openTag(String elementName, List<String> attrs) {
+            super.openTag(
+                elementName,
+                Collections.unmodifiableList(new ArrayList<>(attrs)));
+          }
+        })
+        .toFactory();
+    assertEquals("x", p.sanitize("<a href=javascript:x>x</a>"));
+    assertEquals(
+        "<a href=\"/y\" rel=\"nofollow\">x</a>",
+        p.sanitize("<a href=/y onclick=z>x</a>"));
+  }
+
+  /** The policy can be used without the parser and the tag balancer. */
+  @Test
+  void testCallerOfAPolicyMayPassAListOfFixedSize() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("a")
+        .allowAttributes("href").onElements("a")
+        .allowStandardUrlProtocols()
+        .toFactory();
+    HtmlChangeListener<Object> listener = new HtmlChangeListener<Object>() {
+      @Override
+      public void discardedTag(Object context, String elementName) {}
+      @Override
+      public void discardedAttributes(
+          Object context, String tagName, String... attributeNames) {}
+    };
+    for (int i = 0; i < 2; ++i) {
+      StringBuilder out = new StringBuilder();
+      HtmlStreamEventReceiver renderer =
+          HtmlStreamRenderer.create(out, Handler.DO_NOTHING);
+      HtmlStreamEventReceiver policy = i == 0
+          ? p.apply(renderer) : p.apply(renderer, listener, "context");
+      policy.openDocument();
+      policy.openTag("a", Arrays.asList("href", "javascript:x"));
+      policy.text("x");
+      policy.closeTag("a");
+      policy.openTag(
+          "a",
+          Collections.unmodifiableList(
+              Arrays.asList("href", "/y", "onclick", "z")));
+      policy.text("y");
+      policy.closeTag("a");
+      policy.closeDocument();
+      assertEquals("x<a href=\"/y\">y</a>", out.toString());
+    }
+  }
+
+  private static final PolicyFactory BR_POLICY = new HtmlPolicyBuilder()
+      .allowElements(
+          "a", "b", "br", "div", "p", "ul", "li", "table", "tbody", "tr", "td",
+          "select", "option", "svg", "g", "desc", "foreignObject", "math", "mi",
+          "mrow", "annotation-xml")
+      .allowAttributes("class", "encoding").globally()
+      .toFactory();
+
+  /** A browser reads the end tag as a start tag without attributes. */
+  @Test
+  void testBrEndTagIsALineBreak() throws Exception {
+    String[][] cases = {
+        { "a</br>b", "a<br />b" },
+        { "a</BR>b", "a<br />b" },
+        { "a</br >b", "a<br />b" },
+        { "a</br/>b", "a<br />b" },
+        { "a</br class=x title='>'>b", "a<br />b" },
+        { "<b class=x>a</br>b</b>", "<b class=\"x\">a<br />b</b>" },
+        { "a<br></br>b", "a<br /><br />b" },
+        { "a<br class=x></br>b", "a<br class=\"x\" /><br />b" },
+        // Not tags, or not br.
+        { "a</br", "a" }, { "a</br class='x>b", "a" },
+        { "a</ br>b", "ab" }, { "a</bra>b", "ab" },
+    };
+    for (String[] c : cases) {
+      assertEquals(c[1], BR_POLICY.sanitize(c[0]), c[0]);
+      assertEquals(parseAsBrowser(c[0]), parseAsBrowser(c[1]), c[0]);
+    }
+    assertEquals(
+        "ab", new HtmlPolicyBuilder().toFactory().sanitize("a</br>b"));
+  }
+
+  /**
+   * Wherever it stands, the end tag does what the start tag does.  In SVG and
+   * MathML both end the foreign content first.
+   */
+  @Test
+  void testBrEndTagIsLikeTheStartTagEverywhere() throws Exception {
+    String[] contexts = {
+        "<p>a@b</p>c", "<ul>@<li>a@b</ul>", "<div>@</div>@", "@@",
+        "<b><p>a</b>@b", "<a class=x>a<div>@</a>b",
+        "<table>@<tr>@<td>a@b</td>@</tr></table>@",
+        "<svg>@a</svg>b", "<svg><g>@<g>a</g></g></svg>b",
+        "<svg><foreignObject><p>b@</p></foreignObject><g/></svg>c",
+        "<math>@a</math>b", "<math><mrow>@c</mrow></math>",
+        "<math><annotation-xml>@</annotation-xml></math>",
+        "<svg>@<g/>a<style><b>x</b></style>",
+    };
+    for (String context : contexts) {
+      String start = context.replace("@", "<br>");
+      String end = context.replace("@", "</br>");
+      assertEquals(BR_POLICY.sanitize(start), BR_POLICY.sanitize(end), end);
+      assertEquals(
+          parseAsBrowserWithNamespaces(start),
+          parseAsBrowserWithNamespaces(end), end);
+    }
+    // Right inside an integration point nothing ends.  The parser used here
+    // is older than that rule for end tags.
+    for (String context : new String[] {
+        "<svg><desc>a@b</desc><g/></svg>c",
+        "<svg><foreignObject>a@<p>b@</foreignObject><g/></svg>c",
+        "<svg><foreignObject><svg><g>@</g></svg></foreignObject><g/></svg>",
+        "<math><mrow><mi>a@b</mi>@c</mrow></math>",
+        "<math><annotation-xml encoding=text/html>a@b</annotation-xml></math>",
+        }) {
+      String start = context.replace("@", "<br>");
+      String end = context.replace("@", "</br>");
+      assertEquals(BR_POLICY.sanitize(start), BR_POLICY.sanitize(end), end);
+    }
+    for (String input : new String[] {
+        "<svg><g></br>a</g></svg>", "<math><mrow></br>a</mrow></math>" }) {
+      assertEquals(
+          parseAsBrowserWithNamespaces(input),
+          parseAsBrowserWithNamespaces(BR_POLICY.sanitize(input)), input);
+    }
+
+    long seed = Long.getLong("junit.seed", System.currentTimeMillis());
+    Random rnd = new Random(seed);
+    String[] parts = {
+        "@", "@", "@", "a", "<p>", "</p>", "<b>", "</b>", "<div>", "</div>",
+        "<ul>", "<li>", "</ul>", "<table>", "<tr>", "<td>", "</table>",
+        "<select>", "<option>", "</select>", "<svg>", "<g>", "<g/>", "</g>",
+        "<desc>", "<foreignObject>", "</foreignObject>", "</svg>", "<math>",
+        "<mi>", "</mi>", "</math>", "<style><g></style>",
+        "<title><p></title>", "<script></script>" };
+    for (int run = 0; run < 20000; ++run) {
+      StringBuilder start = new StringBuilder();
+      StringBuilder end = new StringBuilder();
+      for (int i = 2 + rnd.nextInt(12); --i >= 0;) {
+        String part = parts[rnd.nextInt(parts.length)];
+        start.append(part.equals("@") ? "<br>" : part);
+        end.append(part.equals("@") ? "</br>" : part);
+      }
+      assertEquals(
+          BR_POLICY.sanitize(start.toString()),
+          BR_POLICY.sanitize(end.toString()), end + " seed " + seed);
+    }
+  }
+
+  /** Policies may edit the list they get, and each tag has its own. */
+  @Test
+  void testBrEndTagHandsOutAMutableAttributeList() {
+    List<List<String>> lists = new ArrayList<>();
+    StringBuilder events = new StringBuilder();
+    HtmlSanitizer.sanitize(
+        "<br id=1></br id=2></br><br id=3>",
+        new HtmlPolicyBuilder().allowElements("br").build(
+            HtmlStreamRenderer.create(new StringBuilder(), Handler.DO_NOTHING)),
+        r -> new HtmlStreamEventReceiverWrapper(r) {
+          @Override
+          public void openTag(String elementName, List<String> attrs) {
+            events.append('<').append(elementName).append(attrs).append('>');
+            attrs.add("class");
+            attrs.add("x");
+            attrs.remove(0);
+            attrs.add(0, "title");
+            for (List<String> list : lists) { assertFalse(list == attrs); }
+            if (events.indexOf("[]") >= 0) { lists.add(attrs); }
+            super.openTag(elementName, new ArrayList<>(attrs));
+          }
+
+          @Override
+          public void closeTag(String elementName) {
+            events.append("</").append(elementName).append('>');
+            super.closeTag(elementName);
+          }
+        });
+    assertEquals("<br[id, 1]><br[]><br[]><br[id, 3]>", events.toString());
+
+    PolicyFactory adds = new HtmlPolicyBuilder()
+        .allowElements(
+            (elementName, attrs) -> {
+              attrs.add("class");
+              attrs.add("x");
+              return elementName;
+            }, "br")
+        .toFactory();
+    assertEquals(
+        "<br class=\"x\" /><br class=\"x\" />", adds.sanitize("</br></br>"));
+  }
+
+  @Test
+  void testManyBrEndTagsInLinearTime() {
+    final int n = 300000;
+    String out = assertTimeoutPreemptively(
+        Duration.ofSeconds(20),
+        () -> BR_POLICY.sanitize(repeat("</br>", n)));
+    assertTrue(repeat("<br />", n).equals(out));
+    out = assertTimeoutPreemptively(
+        Duration.ofSeconds(20),
+        () -> BR_POLICY.sanitize(repeat("<svg></br>", n)));
+    assertTrue(BR_POLICY.sanitize(repeat("<svg><br>", n)).equals(out));
+  }
+
+  /** A space ends an unquoted value, whatever name comes after it. */
+  @Test
+  void testUnquotedAttributeValueEndsAtSpace() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("a", "img", "iframe", "p")
+        .allowAttributes("href", "src", "title", "class", "allowfullscreen")
+        .globally().allowStandardUrlProtocols().toFactory();
+    String[][] cases = {
+        { "<img src=/a.png alt>", "<img src=\"/a.png\" />" },
+        { "<a href=/x download>x</a>", "<a href=\"/x\">x</a>" },
+        { "<iframe src=/x\nallowfullscreen></iframe>",
+          "<iframe src=\"/x\" allowfullscreen=\"allowfullscreen\"></iframe>" },
+        { "<p title=foo bar>x</p>", "<p title=\"foo\">x</p>" },
+        { "<p title=foo bar class=c>x</p>",
+          "<p title=\"foo\" class=\"c\">x</p>" },
+        { "<p title=foo bar baz = d class=c>x</p>",
+          "<p title=\"foo\" class=\"c\">x</p>" },
+        { "<p title=a/b'c\"d class=c>x</p>",
+          "<p title=\"a/b&#39;c&#34;d\" class=\"c\">x</p>" },
+        // The space before a value is not part of it.
+        { "<p title= foo class=c>x</p>",
+          "<p title=\"foo\" class=\"c\">x</p>" },
+        { "<a href=javascript: alert(1)>x</a>", "x" },
+        { "<a title=x onclick=alert(1) href=/x onfocus>x</a>",
+          "<a title=\"x\" href=\"/x\">x</a>" },
+        { "<p title=foo onclick>x</p>", "<p title=\"foo\">x</p>" },
+    };
+    for (String[] c : cases) { assertEquals(c[1], p.sanitize(c[0]), c[0]); }
+
+    // Linear, and no name is lost.
+    int n = 1 << 17;
+    StringBuilder many = new StringBuilder("<p title=x");
+    for (int i = 0; i < n; ++i) { many.append(" y"); }
+    String input = many.append(" class=c>x</p>").toString();
+    assertEquals("<p title=\"x\" class=\"c\">x</p>",
+        assertTimeoutPreemptively(Duration.ofSeconds(20),
+            () -> p.sanitize(input)));
+  }
+
+  /** A bare attribute is empty, unless its presence is all that counts. */
+  @Test
+  void testAttributeWithoutValue() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("a", "img", "input", "video", "div")
+        .allowWithoutAttributes("a", "img", "input")
+        .allowAttributes(
+            "href", "src", "alt", "download", "title", "target", "checked",
+            "disabled", "controls", "open", "style", "contenteditable",
+            "data-open", "webkit-playsinline", "switch").globally()
+        .allowStandardUrlProtocols().toFactory();
+    String[][] cases = {
+        { "<img src=/a.png alt>", "<img src=\"/a.png\" alt=\"\" />" },
+        { "<img ALT src=\"/a.png\"/>", "<img alt=\"\" src=\"/a.png\" />" },
+        { "<a href=/x download>x</a>",
+          "<a href=\"/x\" download=\"\">x</a>" },
+        { "<a href>x</a>", "<a href=\"\">x</a>" },
+        { "<div data-open contenteditable title=t>x</div>",
+          "<div data-open=\"\" contenteditable=\"\" title=\"t\">x</div>" },
+        { "<div style>x</div>", "<div>x</div>" },
+        { "<input checked DISABLED>",
+          "<input checked=\"checked\" disabled=\"disabled\" />" },
+        { "<input disabled=\"\">", "<input disabled=\"\" />" },
+        { "<video controls></video>",
+          "<video controls=\"controls\"></video>" },
+        { "<video webkit-playsinline></video>",
+          "<video webkit-playsinline=\"webkit-playsinline\"></video>" },
+        { "<input switch>", "<input switch=\"switch\" />" },
+        { "<div onclick>x</div>", "<div>x</div>" },
+    };
+    for (String[] c : cases) {
+      String out = p.sanitize(c[0]);
+      assertEquals(c[1], out, c[0]);
+      assertEquals(out, p.sanitize(out), c[0]);
+    }
+  }
+
+  @Test
+  void testSelectBoundsTheSearchForAParagraph() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("p", "foreignObject", "span", "li", "div")
+        .allowWithoutAttributes("span")
+        .allowElements((elementName, attrs) -> "select", "ul")
+        .toFactory();
+    String start = "<p><foreignObject><span><select>";
+    String end = "</select></span></foreignObject></p>";
+    assertEquals(
+        start + "<li>x</li>" + end,
+        p.sanitize("<p><foreignObject><span><ul><li>x"));
+    assertEquals(
+        start + "<li><div>y</div></li>" + end,
+        p.sanitize("<p><foreignObject><span><ul><div>y"));
+  }
+
+  @Test
+  void testHtmlTagInATableInADroppedCell() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("table", "tbody", "tr", "td").toFactory();
+    String cells = "<table><tbody><tr><td>a</td></tr></tbody></table>"
+        + "<table><tbody><tr><td>f</td></tr></tbody></table>";
+    assertEquals(
+        "<table><tbody><tr></tr></tbody></table><table></table>" + cells,
+        p.sanitize(
+            "<table><tr><th><table><html><tr><td>a</td></tr></table></th>"
+            + "<td>f</td></tr></table>"));
+    assertEquals(
+        "<table></table><table></table>" + cells,
+        p.sanitize(
+            "<table><caption><table><html><tr><td>a</td></tr></table></caption>"
+            + "<tr><td>f</td></tr></table>"));
+  }
+
+  @Test
+  void testTextStaysHiddenWhereAListGoesBesideATable() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("table", "tr", "td", "b", "div").toFactory();
+    PolicyFactory noHeaders = new HtmlPolicyBuilder()
+        .allowElements("table", "tr", "td", "b", "div")
+        .disallowTextIn("th").toFactory();
+    for (String item : new String[] {
+        "<li>a</li>", "<ul>a</ul>", "<ol>a</ol>", "<option>a</option>" }) {
+      for (String hides : new String[] {"noscript", "object"}) {
+        assertEquals(
+            "<table><tr></tr></table>c<table><tr><td>d</td></tr></table>z",
+            p.sanitize(
+                "<table><tr><th><" + hides + ">" + item + "b</" + hides
+                + ">c</th><td>d</td></tr></table>z"));
+      }
+      assertEquals(
+          "<table><tr></tr></table><table><tr><td>d</td></tr></table>z",
+          noHeaders.sanitize(
+              "<table><tr><th>" + item + "b</th><td>d</td></tr></table>z"));
+      assertEquals(
+          "<table><tr></tr></table>ab<table><tr><td>d</td></tr></table>z",
+          p.sanitize(
+              "<table><tr><th>" + item + "b</th><td>d</td></tr></table>z"));
+      for (String hides : new String[] {"math", "svg", "x-y"}) {
+        assertEquals(
+            "<table><tr></tr></table>c<table><tr><td>d</td></tr></table>z",
+            new HtmlPolicyBuilder().allowElements("table", "tr", "td")
+                .disallowTextIn(hides).toFactory().sanitize(
+                    "<table><tr><th><" + hides + ">" + item + "b</" + hides
+                    + ">c</th><td>d</td></tr></table>z"));
+      }
+      assertEquals(
+          "<table><tr></tr></table><table><tr><td>d</td></tr></table>z",
+          new HtmlPolicyBuilder().allowElements("table", "tr", "td")
+              .disallowTextIn("table").toFactory().sanitize(
+                  "<table><tr><th>" + item + "b</th><td>d</td></tr></table>z"));
+    }
+  }
+
+  private static void assertPolicy(
+      HtmlPolicyBuilder policy, String expected, String html) {
+    assertEquals(expected, policy.toFactory().sanitize(html), html);
+  }
+
+  /** The end tag of an element that a table part closed ends no outer one. */
+  @Test
+  void testEndTagOfAnElementThatATablePartClosed() {
+    String[] ends = {
+        "<object><object><tr><td>k</td></tr></object>q</object>z",
+        "<object><object><tr><td>k</td></tr></noscript></object>q</object>z",
+        "<object><object><tr><td></noscript><object><tr></object>q</object>q"
+            + "</object>z",
+    };
+    for (String html : ends) {
+      String out = Sanitizers.TABLES.sanitize(html);
+      assertFalse(out.contains("q"), html + " => " + out);
+    }
+    assertEquals(
+        "<table><tbody><tr></tr></tbody></table>z",
+        Sanitizers.TABLES.sanitize("<object><tr></object>z"));
+    HtmlPolicyBuilder rows = new HtmlPolicyBuilder()
+        .allowElements("table", "tr", "td").disallowTextIn("section");
+    assertPolicy(
+        rows, "<table><tr></tr></table>",
+        "<section><section><tr></noscript></section>q</section>");
+    assertPolicy(
+        rows, "<table><tr></tr></table>z", "<section><tr></section>z");
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("b", "td").disallowTextIn("p"),
+        "<td></td>q", "<td><p><tr><p></p>q");
+  }
+
+  @Test
+  void testTextStaysHiddenInATableAfterAListWentBesideIt() {
+    for (String part : new String[] {"table", "tbody", "tr"}) {
+      assertPolicy(
+          new HtmlPolicyBuilder().allowElements("table").disallowTextIn(part),
+          "<table></table>z",
+          "<table><tr><th><li>a</li></th>b</tr></table>z");
+    }
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("table").disallowTextIn("tr"),
+        "<table></table>bz",
+        "<table><tr><th><li>a</li></th></tr>b</table>z");
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("table", "p")
+            .disallowTextIn("table"),
+        "<table></table><p>c</p>z",
+        "<table><tr><th><li>a</li></th><p>c</p>b</table>z");
+  }
+
+  @Test
+  void testItemsAroundDroppedSelectsStaySideBySide() {
+    HtmlPolicyBuilder p = new HtmlPolicyBuilder()
+        .allowElements("ul", "li", "p", "table", "tr");
+    String[][] cases = {
+        {"<li><select><tr></tr></select>b</li>",
+         "<li><table><tr></tr></table>b</li>"},
+        {"<li><option><optgroup></optgroup></option></li>", "<li></li>"},
+        {"<li><option>a<optgroup>b</optgroup></option></li>", "<li>ab</li>"},
+        {"<li><select><optgroup><option>a</option></optgroup></select></li>",
+         "<li>a</li>"},
+    };
+    for (String[] c : cases) {
+      StringBuilder in = new StringBuilder();
+      StringBuilder out = new StringBuilder("<ul>");
+      for (int i = 0; i < 300; ++i) {
+        in.append(c[0]);
+        out.append(c[1]);
+      }
+      assertPolicy(p, out.append("</ul>").toString(), in.toString());
+    }
+    StringBuilder in = new StringBuilder();
+    StringBuilder out = new StringBuilder();
+    for (int i = 0; i < 300; ++i) {
+      in.append("<select><li>a</li></select><p>b</p>");
+      out.append("<ul><li>a</li></ul><p>b</p>");
+    }
+    assertPolicy(p, out.toString(), in.toString());
+    // Also a list that the policy dropped.
+    for (String list : new String[] {"ul", "ol", "dir"}) {
+      assertPolicy(
+          p, "<ul><li>a</li></ul><p>b</p>",
+          "<select><" + list + "><li>a</li></select><p>b</p>");
+    }
+    // Without its end tag, the select goes on after that of the item.
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("ul", "li")
+            .disallowTextIn("select"),
+        "<ul><li></li><li>c</li></ul>d",
+        "<ul><li><select><option>a</option></li>b<li>c</li></ul>d");
+  }
+
+  /** None of them stays open and uses up the nesting limit. */
+  @Test
+  void testManyPiecesWithAStrayCell() {
+    PolicyFactory all = Sanitizers.BLOCKS.and(Sanitizers.TABLES)
+        .and(Sanitizers.FORMATTING);
+    String[] cases = {
+        "<div><div><td>x</div></td></div>",
+        "<ul><li><ul><li><td>x</ul></td></li></ul>",
+        "<button><b><th>x</th><li>y</li></b></button>",
+    };
+    for (String c : cases) {
+      StringBuilder in = new StringBuilder();
+      for (int i = 0; i < 300; ++i) { in.append(c); }
+      String out = all.sanitize(in.toString());
+      assertEquals(301, out.split("x", -1).length, c);
+      assertEquals(301, out.split("<t[dh]>", -1).length, c);
+    }
+    // An end tag in the cell ends nothing around it, now or later.
+    assertEquals(
+        "<div>1<div>234<div>5</div>67</div>8</div>9",
+        Sanitizers.BLOCKS.sanitize(
+            "<div>1<div>2<td>3</div></td>4<div>5<td>6</td>7</div>8</div>9"));
+    assertEquals(
+        "<ul><li>1<b>2<ul><li>34</li></ul>5</b></li><li><b>6</b></li></ul>"
+        + "<b>7</b>",
+        Sanitizers.BLOCKS.and(Sanitizers.FORMATTING).sanitize(
+            "<ul><li>1<b>2<ul><li>3<td>4</b></td></li></ul>5</li><li>6</li>"
+            + "</ul>7"));
+    assertEquals(
+        "<div>a<table><tbody><tr><td>b</td></tr></tbody></table>z<p>r</p>e"
+        + "</div>",
+        all.sanitize("<object><div>a<td>b</td></object></div>z<p>r</p>e"));
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("b"), "k<b>m</b>",
+        "<tr>k<td><html><tr><b><tr>m");
+  }
+
+  @Test
+  void testTextOfANestedOptgroupStaysHidden() {
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("p").disallowTextIn("optgroup"),
+        "d", "<optgroup>a<optgroup>b</optgroup>c</optgroup>d");
+  }
+
+  /** Browsers ignore such a start tag, but its end tag closes the outer one. */
+  @Test
+  void testTagWithTheNameOfAnOuterForeignElement() {
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("svg", "tr", "section", "desc"),
+        "<svg><tr><section><desc>k</desc></section></tr></svg>",
+        "<svg><tr><section><desc><tr>k");
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("math", "td", "section", "mi"),
+        "<math><td><section><mi>k</mi></section></td></math>",
+        "<math><td><section><mi><td>k");
+    assertPolicy(
+        new HtmlPolicyBuilder()
+            .allowElements("svg", "tr", "desc", "table", "tbody", "td"),
+        "<svg><tr><desc><table><tbody><tr><td>k</td></tr></tbody></table>"
+        + "</desc></tr></svg>",
+        "<svg><tr><desc><table><tr><td>k");
+    for (String name : new String[] {"frame", "bgsound", "form"}) {
+      assertPolicy(
+          new HtmlPolicyBuilder().allowElements(name, "svg", "tr", "desc"),
+          "<svg><" + name + "><tr><desc></desc></tr></" + name + "></svg>",
+          "<svg><" + name + "><tr><desc><" + name + ">");
+      assertPolicy(
+          new HtmlPolicyBuilder().allowElements(name, "math", "tr", "mtext"),
+          "<math><" + name + "><tr><mtext></mtext></tr></" + name + "></math>",
+          "<math><" + name + "><tr><mtext><" + name + ">");
+    }
+    // Not in one of another name.
+    assertPolicy(
+        new HtmlPolicyBuilder().allowElements("svg", "form", "desc"),
+        "<svg><desc><form>k</form></desc></svg>",
+        "<svg><desc><form>k</form></desc></svg>");
+  }
+
+  @Test
+  void testLinkInALinkInACellWithNoTableInAHeading() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("a", "h1", "h2", "td")
+        .allowAttributes("title").onElements("a").toFactory();
+    assertEquals(
+        "<h1><a title=\"1\"><td></td></a><a title=\"2\">k</a></h1><h2>x</h2>",
+        p.sanitize("<h1><a title=1><td><a title=2>k</a><h2>x</h2>"));
+  }
+
+  @Test
+  void testTextAfterTableClosedOnlyInOutput() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("table", "select", "option", "details").toFactory();
+    assertEquals(
+        "<select><option><table></table><table></table></option></select>"
+        + "<table></table><table></table>afterend",
+        p.sanitize("<option><td><table><select><td>after</td>end"));
+    assertEquals(
+        "<table></table><details></details>after",
+        p.sanitize("<svg><td><details></details>after"));
+    // Not text that the application does not want there.
+    PolicyFactory noText = new HtmlPolicyBuilder()
+        .allowElements("table", "select", "option", "details")
+        .disallowTextIn("td").toFactory();
+    assertFalse(
+        noText.sanitize("<svg><td><details></details>after").contains("after"));
+  }
+
+  @Test
+  void testImpliedListThatBecomesATablePartStaysInTheTable() {
+    for (String part : new String[] {"td", "th", "caption"}) {
+      PolicyFactory p = new HtmlPolicyBuilder()
+          .allowElements("table", "tr", "li")
+          .allowElements((name, attrs) -> part, "ul").toFactory();
+      assertEquals(
+          "<table><tr><" + part + "><li>x</li></" + part + "></tr></table>",
+          p.sanitize("<table><tr><th><li>x</table>"));
+    }
+    PolicyFactory p = new HtmlPolicyBuilder().allowElements("tr", "td")
+        .allowElements((name, attrs) -> "table", "select").toFactory();
+    assertEquals(
+        "<table><tr><td>x</td></tr></table>", p.sanitize("<option><td>x"));
+  }
+
+  @Test
+  void testDroppedStartTagEndsNoItemOrButton() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("dl", "dt", "dd", "button")
+        .allowAttributes("class").onElements("dl", "dt", "button")
+        .disallowWithoutAttributes("dl", "dt", "button")
+        .toFactory();
+    assertEquals(
+        "<dl class=\"o\"><dd>aqc</dd></dl>",
+        p.sanitize("<dl class=o><dd>a<dl><dt id=i>q</dt></dl>c</dd></dl>"));
+    assertEquals(
+        "<dl class=\"o\"><dd>a</dd><dt class=\"i\">q</dt>c<dd>d</dd></dl>e",
+        p.sanitize(
+            "<dl class=o><dd>a<dl><dt class=i>q</dt></dl>c</dd><dd>d</dl>e"));
+    assertEquals(
+        "<button class=\"o\">aq</button>",
+        p.sanitize("<button class=o>a<b><button id=i>q"));
+    assertEquals(
+        "<dl class=\"o\"><dd>aq</dd><dd>c</dd></dl>",
+        p.sanitize("<dl class=o><dd>a<b><dt id=i>q</dt><dd>c</dl>"));
+    assertEquals(
+        "<dl class=\"o\"><dd>q</dd></dl>",
+        p.sanitize("<dl class=o><dd><div><dt>q</dt></div></dd></dl>"));
+    for (String[] c : new String[][] {{"dd", "dt"}, {"dt", "dd"}}) {
+      assertEquals(
+          "<" + c[0] + ">x</" + c[0] + ">",
+          new HtmlPolicyBuilder().allowElements(c[0]).toFactory()
+          .sanitize("<" + c[0] + "><b><" + c[1] + ">x"));
+    }
+  }
+
+  @Test
+  void testTextAfterAListInADroppedCell() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("ul", "li", "tr").toFactory();
+    assertEquals(
+        "<tr></tr>a<ul><li>x</li><li>y</li></ul>z",
+        p.sanitize(
+            "<table><tr><td>a</td><td><ul><li><select><option>x</option>"
+            + "</select></li><li>y</li></ul>z</td></tr></table>"));
+  }
+
+  @Test
+  void testTextAfterATableWhoseCellsAreDropped() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("table", "td").toFactory();
+    for (String inCell : new String[] {
+             "x", "<ul><li>x</li></ul>", "<li>x",
+             "<select><option>x</option></select>"}) {
+      assertEquals(
+          "<table><td><table></table>xy</td><td>z</td></table>",
+          p.sanitize(
+              "<table><tr><td><table><tr><th>" + inCell
+              + "</th></tr></table>y</td><td>z</td></tr></table>"));
+    }
+    // The inner table is dropped too.
+    assertEquals(
+        "<table class=\"k\"></table>xyz",
+        new HtmlPolicyBuilder().allowElements("table")
+            .allowAttributes("class").onElements("table")
+            .disallowWithoutAttributes("table").toFactory().sanitize(
+                "<table class=k><tr><td><table><tr><td><select><option>x"
+                + "</select></td></tr></table>y</td></tr></table>z"));
+  }
+
+  @Test
+  void testFormAfterAListOrSelectInADroppedCell() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("table", "form").toFactory();
+    for (String before : new String[] {
+             "a", "<li>a", "<select><option>a</option></select>"}) {
+      assertEquals(
+          "<table></table>a<form>x</form>y",
+          p.sanitize(
+              "<table><tr><td>" + before
+              + "<form>x</form>y</td></tr></table>"));
+    }
+  }
+
+  @Test
+  void testItemsOfADroppedListInADroppedCell() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("table", "ul", "li").toFactory();
+    for (String list : new String[] {"ol", "dir", "menu", "ul"}) {
+      assertEquals(
+          "<table></table><ul><li>x</li><li>y</li></ul>z",
+          p.sanitize(
+              "<table><tr><td><" + list + "><li>x</li><li>y</li></" + list
+              + "></td></tr></table>z"));
     }
   }
 }
