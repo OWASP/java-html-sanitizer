@@ -78,6 +78,18 @@ final class UrlProtocolGuard extends PolicyGuard
 
   public @Nullable String apply(
       String elementName, String attributeName, String value) {
+    if ("usemap".equals(Strings.toLowerCase(attributeName))) {
+      // Not a URL if it starts with a hash: browsers compare the rest with the
+      // names of the maps as it is, without decoding it.
+      String reference = Strings.stripHtmlSpaces(value);
+      if (reference.startsWith("#")) {
+        // Browsers and the renderer do the same to line breaks in both names.
+        reference = reference.replace("\r\n", "\n").replace('\r', '\n');
+        // The renderer would make it another name.
+        return Encoding.stripBannedCodeunits(reference).equals(reference)
+            ? reference : null;
+      }
+    }
     return delegate.apply(elementName, attributeName, value);
   }
 

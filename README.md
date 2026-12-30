@@ -21,11 +21,13 @@ compatibility shims. You only need the sanitizer dependency.
 *  [Getting Started](#getting-started)
 *  [Java compatibility](#java-compatibility)
 *  [Upgrading from 20240325.1](#upgrading-from-202403251)
+*  [Upgrading from 20261228.1](#upgrading-from-202612281)
 *  [Security maintenance and supported versions](#security-maintenance-and-supported-versions)
 *  [Repository Layout](#repository-layout)
 *  [Prepackaged Policies](#prepackaged-policies)
 *  [Crafting a policy](#crafting-a-policy)
 *  [Custom policies](#custom-policies)
+*  [Where to put the output](#where-to-put-the-output)
 *  [Preprocessors](#preprocessors)
 *  [Telemetry](#telemetry)
 *  [Questions\?](#questions)
@@ -144,12 +146,126 @@ receives fixes.
    For example, removing `display: none` can make previously hidden text
    visible. The `20261226.1` entry in the [change log](change_log.md) explains
    how to allow more. Retest combined policies as well.
-7. If you store sanitized HTML, treat output from an older version as
+7. Make the changes in [Upgrading from 20261228.1](#upgrading-from-202612281).
+8. If you store sanitized HTML, treat output from an older version as
    untrusted. Upgrading the JAR only affects HTML processed after the
    upgrade. Sanitize the original input again with the updated policy. If you
    no longer have it, sanitize the stored output before you serve it.
 
 See the [change log](change_log.md) for all intervening releases.
+
+## Upgrading from 20261228.1
+
+Check your own policies. The [change log](change_log.md) has the details.
+
+* Put the output in a `<div>` of its own, if you do not already. See
+  [Where to put the output](#where-to-put-the-output).
+* An attribute without a value, such as `alt`, is now empty. Those that are
+  on whenever they are there, such as `checked`, come out as before. A space
+  now ends a value without quotes. Check what your `matching(...)` policies
+  and element policies expect. A policy that does not accept an empty value
+  now drops such an attribute. An `iframe` that loses its `sandbox` this way is
+  not restricted.
+* URLs and CSS that your own `ElementPolicy` copies from an attribute of the
+  same element are now checked, but not by your `matching(...)` policies. The
+  same goes for a URL that it makes by adding a path or a query to such a URL.
+  Check a value that you take from another element yourself. If your policy
+  decodes or cuts a URL, changes a value in more than one way or puts CSS
+  together, check the result yourself. The sanitizer can miss a URL then. If
+  your policy adds anything to a style, even a `;`, the sanitizer does not check
+  that style. There is one exception: if the `style` attribute that your policy
+  was given has a `;` in a string or a URL, the sanitizer checks the whole new
+  style. Then CSS or a URL that your policy added can be left out. The sanitizer
+  writes a URL or style that counts as one from the HTML in the same way as one
+  in the HTML. For example, a space in a URL becomes `%20`, and `(` becomes
+  `%28`.
+* If images or links disappear, for example because your policy copies
+  `data-src` to `src`, call `allowUrlProtocols` for the protocols that you want.
+  If you combine policies with `and()`, a factory counts if it allows the
+  element, or if it allows on all elements the attribute that your policy
+  writes. Each of those that lists protocols has to allow the URL. One that
+  calls `allowOnlyRelativeUrls()` allows only relative URLs. For an absolute
+  URL, at least one of them has to allow its protocol. If one factory disallows
+  the attribute on all elements, only those that allow the element count. For a
+  URL that starts with `//`, allow both `http` and `https`. `Sanitizers.LINKS`
+  does not allow `tel:`, and `Sanitizers.IMAGES` does not allow `data:`. To
+  allow such a URL, use a factory of your own in place of these.
+* If styles that your policy copies disappear, call `allowStyling()` and also
+  `allowStyling(schema)` with a `CssSchema` that has the missing properties.
+  The second alone would drop all others. If your schema changes a property of
+  `CssSchema.DEFAULT`, call only the second, with a schema from
+  `CssSchema.DEFAULT.withOverrides(...)`. Calling both then throws an
+  exception. Each of the two also keeps `style` attributes from the HTML, on
+  all elements. For URLs in styles, and in SVG attributes such as `fill`, also
+  call `allowUrlsInStyles`, and `allowUrlProtocols` for absolute URLs.
+* With `and()`, other factories can limit copied styles too: one that calls
+  `allowStyling`, as `Sanitizers.STYLES` does, one that allows `style` on all
+  elements, and one that allows `style` on the element without a `matching(...)`
+  policy. Each of them has to allow the property. For URLs, each has to call
+  `allowUrlsInStyles`. `Sanitizers.STYLES` does not, so use a factory of your
+  own in its place. For absolute URLs, one of these factories also has to call
+  `allowUrlProtocols`. Also, each factory that allows the element, or `style` on
+  all elements, and that lists protocols has to allow the protocol of the URL.
+* The sanitizer can now call your element and attribute policies more than
+  once for an element. So the result of a policy must not depend on earlier
+  calls, as in one that numbers elements.
+* A URL that your `ElementPolicy` writes itself is now left out if it looks as
+  if it comes from the HTML and the builder does not allow it. It looks so if
+  the attributes that the policy was given on that element have its protocol
+  and host. `http:`, `https:`, `ws:`, `wss:`, `ftp:` and `//` count as one
+  protocol. For a URL without a host, such as `x-app:open`, the protocol is
+  enough, also at the end of a longer word. But `mailto:`, `tel:` and `sms:`
+  URLs also need the address or number there, and some `data:` URLs the media
+  type. Call `allowUrlProtocols` for the protocols of your own URLs.
+* The `attributeName` that your `ElementPolicy` gives an SVG animation may no
+  longer be a name such as `href` or `fill`.
+* A `javascript:` or `vbscript:` URL that your `ElementPolicy` makes itself
+  is now dropped from an attribute with one URL, such as `href`, even if you
+  allow that protocol. One that it copies from the HTML stays only if you
+  allow that protocol.
+* An attribute that your `ElementPolicy` adds now replaces the one in the
+  HTML. To add a class to those in the HTML, change the value that is
+  there. If you combine element policies with `and()`, do not let two of them
+  give one attribute different values. One can be lost, or the element dropped.
+* `and()` now keeps a `disallowAttributes(...).globally()` on all elements.
+* If one factory calls `allowElements("x")` and then `disallowElements("x")`,
+  and you combine it with one that calls `disallowTextIn("x")`, the text in
+  `x` is now left out.
+* URLs in `marker` and `environmentmap` attributes are now checked. In `marker`,
+  each `url(...)` other than a fragment such as `url(#a)` now needs
+  `allowUrlsInStyles`, also a relative one. Absolute URLs in both attributes
+  also need `allowUrlProtocols`.
+* If you use `disallowTextIn`, or drop `object`, to hide text, test it again. In
+  broken HTML, or if your policy allows `tr` or `td` but no `table`, or `dt` or
+  `dd` but no `dl`, some text that was hidden before can now come out. Some
+  other text can be left out.
+* If your policy allows `html`, allow `body` too. Without it, some text can now
+  be left out.
+* Links, formatting and paragraphs can end in other places. For example,
+  formatting that is still open at the end of a `dt`, `dd` or `button` now ends
+  there, and goes on without its attributes, such as `class`. A link does not go
+  on.
+* If an element policy adds or changes URLs or styles, limit the length of the
+  HTML that you accept. The new checks take time.
+* If you combine `CssSchema`s of your own with `and()` or `intersection`, check
+  the properties with a vendor prefix and the quoted strings. Some styles that
+  were kept are now dropped, and some that were dropped are now kept.
+* A preprocessor, and a `Policy` of your own that you pass to
+  `HtmlSanitizer.sanitize`, get the new values of attributes without quotes or
+  without a value too. `</br>` now reaches them as a start tag of `br`, not as
+  an end tag.
+* If you copied the eBay example, copy its `ONSITE_URL` again. The old one
+  allowed other hosts, as in `//other.example/`.
+* SVG links with `xlink:show="new"` now get `noopener` and `noreferrer`.
+* If you compare the output as text, some of it is now different, above all
+  lists, tables, headings, buttons, `ruby`, links, SVG and MathML. So are
+  `</br>`, some character references, `srcset`, `usemap` and some styles.
+  Items of a `dir`, or of an `ol` that you do not allow, get a `ul` if you allow
+  `ul` and `li`. If the policy drops a `table` because it has no attributes, or
+  your `ElementPolicy` drops it, its rows and cells are left out too, but not
+  their text. An `HtmlChangeListener` can get different reports for these. It
+  does not hear of a dropped URL that your `ElementPolicy` added under a name
+  that the HTML did not have, such as `src` copied from `data-src`.
 
 ## Security maintenance and supported versions
 
@@ -196,6 +312,9 @@ PolicyFactory policy = Sanitizers.FORMATTING.and(Sanitizers.LINKS);
 String safeHTML = policy.sanitize(untrustedHTML);
 ```
 
+Put the result in a `<div>` of its own. See
+[Where to put the output](#where-to-put-the-output).
+
 ## Crafting a policy
 
 The
@@ -239,6 +358,11 @@ need to be explicitly allowed using the `allowWithoutAttributes()`
 method if you want them to be allowed through the filter when these
 elements do not include any attributes.
 
+An attribute that the policy adds replaces the one of the same name from the
+HTML. If this policy also allowed `class` from the HTML, the `class` above would
+replace it. URLs and CSS that the policy copies from the HTML are checked, as
+the Javadoc of `ElementPolicy` explains.
+
 [Attribute policies](https://www.javadoc.io/doc/com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer/latest/org/owasp/html/AttributePolicy.html) allow running custom code too.  Adding an attribute policy does not weaken the URL attribute checks, or the CSS vetting that `allowStyling` and `allowAttributes("style").globally()` set up. Without those, `allowAttributes("style").onElements(...)` vets the value against `CssSchema.DEFAULT`. A `matching(...)` policy there, other than `AttributePolicy.IDENTITY_ATTRIBUTE_POLICY`, replaces that vetting and is the only check on the value.
 
 ```Java
@@ -254,6 +378,33 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
     .toFactory();
 ```
 
+## Where to put the output
+
+Put the sanitized HTML in a `<div>` of its own, and close that `<div>` after
+it. Otherwise even safe output can end an element of the page around it. A
+`<div>` does not protect all elements, so check what your policy allows:
+
+* The `<div>` itself ends a `<p>` of the page. Do not put it in a `<p>`.
+* An `<a>`, `<nobr>`, `<button>` or `<form>` in the output ends one of the
+  same kind in the page. A `<dt>` or `<dd>` in the output ends a `<dt>` or
+  `<dd>` of the page.
+* If you allow `<li>` but not `<ul>`, or `<ul>` only with attributes, or parts
+  of a table but no `<table>`, the output can have them on their own. They then
+  end a list item or table cell of the page.
+* If you allow `<html>` or `<body>`, a browser gives their attributes to the
+  `<html>` or `<body>` of the page, unless that has them already.
+* `<base>`, `<style>`, `<link>` and `<meta>` can act on the whole page, in a
+  `<div>` or not. Do not allow them for HTML that you show in your own page.
+
+Without the `<div>`, a heading in the output also ends a heading of the page,
+and a block inside a `<p>` of the output can end an element such as a `<span>`,
+`<label>`, `<sup>` or `<ruby>`.
+
+A policy that allows `class`, `id` or `style` also lets the HTML use your
+page's style sheets and names, or cover other parts of the page. To rule that
+out, show the output in an `<iframe sandbox>`. If you use `srcdoc` for that,
+escape the whole output for an HTML attribute first.
+
 ## Preprocessors
 
 Preprocessors allow inserting text and large scale structural changes.
@@ -265,6 +416,7 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
           // Provide user with info about links before they click.
           // Before:                       <a href="https://example.com/...">
           // After:  (https://example.com) <a href="https://example.com/...">
+          // The label is a hint and must not be relied on; see below.
           return new HtmlStreamEventReceiverWrapper(r) {
             @Override public void openTag(String elementName, List<String> attrs) {
               if ("a".equals(elementName)) {
@@ -305,6 +457,11 @@ PolicyFactory myPolicy = new HtmlPolicyBuilder()
     .toFactory();
 
 ```
+
+Do not rely on such a label to tell where a link leads. `java.net.URI` and
+browsers read some URLs differently: browsers can follow `https:evil.example`,
+`\\evil.example/` and `///evil.example/` to `evil.example`, while the example
+labels the first `https:`, the second `about:invalid` and the third not at all.
 
 The sanitizer applies the policy to whatever a preprocessor emits. The
 preprocessor itself sees HTML that no policy has checked, so treat what it

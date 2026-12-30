@@ -44,7 +44,8 @@ import org.owasp.html.AttributePolicy.JoinableAttributePolicy;
  * The general form of srcset is
  * <pre>
  * srcset ::== space* srcplus ([,] space* srcplus)*
- * # Additionally, the URL may not start or end with a comma
+ * # Additionally, the URL may not start or end with a comma.  In
+ * # "a.png, b.png 2x" the comma separates the two URLs.
  * srcplus ::== URL (space+ metadata)?
  * metadata ::== FLOAT [a-z]?
  * </pre>
@@ -60,6 +61,9 @@ final class SrcsetAttributePolicy extends PolicyGuard
   SrcsetAttributePolicy(AttributePolicy srcPolicy) {
     this.srcPolicy = srcPolicy;
   }
+
+  /** What each URL has to pass. */
+  AttributePolicy urlPolicy() { return srcPolicy; }
 
   public String apply(String elementName, String attributeName, String value) {
     StringBuilder sb = new StringBuilder();
@@ -81,8 +85,16 @@ final class SrcsetAttributePolicy extends PolicyGuard
       while (i < n && Strings.isHtmlSpace(value.charAt(i))) {
         ++i;
       }
+      // As in "a.png, b.png 2x": a comma stuck to the end of a URL is not part
+      // of it, and what follows is the next URL and not metadata.  A URL that
+      // ends with more commas, or with one that nothing follows, is left to
+      // the check below.
+      boolean commaEndsUrl = i < n && urlStart < urlEnd - 1
+          && value.charAt(urlEnd - 1) == ','
+          && value.charAt(urlEnd - 2) != ',';
+      if (commaEndsUrl) { --urlEnd; }
       int metadataStart = i;
-      if (urlEnd < i) {  // Space required before metadata.
+      if (urlEnd < i && !commaEndsUrl) {  // Space required before metadata.
         int floatEnd = Strings.skipValidFloatingPointNumber(value, i);
         if (floatEnd >= 0) {
           i = floatEnd;
@@ -109,13 +121,18 @@ final class SrcsetAttributePolicy extends PolicyGuard
           if (sb.length() != 0) {
             sb.append(" , ");
           }
-          sb.append(okUrl.replace(",", "%2c"));
+          // Only a comma at either end is ambiguous.  The first one in a data:
+          // URL ends its media type, and it means nothing to a browser encoded.
+          boolean isData = Strings.regionMatchesIgnoreCase(
+              "data:", 0, okUrl, 0, 5);
+          sb.append(isData ? okUrl : okUrl.replace(",", "%2c"));
           if (metadataStart < metadataEnd) {
             sb.append(' ');
             sb.append(value, metadataStart, metadataEnd);
           }
         }
       }
+      if (commaEndsUrl) { continue; }  // Already past the comma.
       // Skip space before comma
       while (i < n && Strings.isHtmlSpace(value.charAt(i))) {
         ++i;

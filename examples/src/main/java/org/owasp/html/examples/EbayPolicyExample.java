@@ -84,7 +84,8 @@ public class EbayPolicyExample {
       "[a-zA-Z0-9\\s,\\-_]+");
 
   private static final Pattern ONSITE_URL = Pattern.compile(
-      "(?:[\\p{L}\\p{N}\\\\\\.\\#@\\$%\\+&;\\-_~,\\?=/!]+|\\#(\\w)+)");
+      // Two slashes start the name of another host.
+      "(?![/\\\\]{2})(?:[\\p{L}\\p{N}\\\\\\.\\#@\\$%\\+&;\\-_~,\\?=/!]+|\\#(\\w)+)");
   private static final Pattern OFFSITE_URL = Pattern.compile(
       "\\s*(?:(?:ht|f)tps?://|mailto:)[\\p{L}\\p{N}]"
       + "[\\p{L}\\p{N}\\p{Zs}\\.\\#@\\$%\\+&;:\\-_~,\\?=/!\\(\\)]*+\\s*");

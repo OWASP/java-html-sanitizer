@@ -124,6 +124,18 @@ interface Joinable<T> {
         numbers[++last] = known == null ? ordinary.size() : known;
       }
       int n = ordinary.size();
+      if (left == 0 && last == n) {
+        // The first operand keeps its numbers, so its tables are still right.
+        // Renumbering them at each step of a.and(b).and(c)... made joining k
+        // factories take time in more than the cube of k.
+        for (int i = 1; right != null && i <= n; ++i) {
+          RecheckTable own = right.table(i);
+          if (own == null) { continue; }
+          if (tables == null) { tables = new RecheckTable[n + 1]; }
+          tables[i] = own;
+        }
+        return;
+      }
       if (tables != null) {
         tables = Arrays.copyOf(tables, n + 1);
         for (int p = 1; p <= left; ++p) {

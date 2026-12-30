@@ -28,6 +28,7 @@
 package org.owasp.html;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -128,8 +129,10 @@ import static org.owasp.shim.Java8Shim.j8;
  *     allows instead of rolling back overly permissive defaults.
  *   <li>The order of allows and disallows does not matter.
  *     Disallows trump allows whether they occur before or after them.
- *     The exceptions are URL protocols, text in an element, and elements
- *     without attributes: there the last call for a name wins.
+ *     The exceptions are URL protocols, text in an element, elements
+ *     without attributes, and {@code rel} values that are required or
+ *     skipped: there the last call for a name wins.  The policy for URLs in
+ *     styles is the one given last.
  *     The only method that needs to be called in a particular place is
  *     {@link HtmlPolicyBuilder#build}.
  *     Allows or disallows after {@code build} is called have no
@@ -139,7 +142,9 @@ import static org.owasp.shim.Java8Shim.j8;
  *     policy.
  *     Element policies come last so they can observe all the post-processed
  *     attributes, and so they can add attributes that are exempt from
- *     attribute policies.
+ *     attribute policies.  URLs and CSS that they take from an attribute of
+ *     the same element still have to be ones that the builder allows: see
+ *     {@link ElementPolicy}.
  *     Element specific policies go first, so they can normalize content to
  *     a form that might be acceptable to a more simplistic global policy.
  * </ul>
@@ -225,6 +230,7 @@ public class HtmlPolicyBuilder {
   /** Whether URL values must stay relative when factories are combined. */
   private boolean onlyRelativeUrls;
   private final Map<String, HtmlTagSkipType> skipIssueTagMap = new LinkedHashMap<>(DEFAULT_SKIP_TAG_MAP_IF_EMPTY_ATTR);
+  /** What allowTextIn and disallowTextIn said, by element name. */
   private final Map<String, Boolean> textContainers = new LinkedHashMap<>();
   private HtmlStreamEventProcessor postprocessor =
       HtmlStreamEventProcessor.Processors.IDENTITY;
@@ -287,16 +293,6 @@ public class HtmlPolicyBuilder {
       // that to infect later allowElement calls for this particular element
       // name.  rejects should have higher priority than allows.
       elPolicies.put(elementName, newPolicy);
-      // An allowed element that can hold text is a text container unless
-      // told otherwise.  A rejected element grants nothing, so it is not
-      // recorded as one: under PolicyFactory.and, that record would cancel a
-      // disallowTextIn for the same element in the other factory.
-      if (!ElementPolicy.REJECT_ALL_ELEMENT_POLICY.equals(newPolicy)
-          && !textContainers.containsKey(elementName)) {
-        if (METADATA.canContainPlainText(METADATA.indexForName(elementName))) {
-          textContainers.put(elementName, true);
-        }
-      }
     }
     return this;
   }
@@ -473,7 +469,9 @@ public class HtmlPolicyBuilder {
    * </pre>
    * A factory built the second way can also narrow a more permissive one
    * through {@link PolicyFactory#and}, since {@code and} intersects the two
-   * attribute policies.
+   * attribute policies.  After {@code and}, an attribute disallowed globally
+   * stays disallowed.  One disallowed on some elements only can be allowed by
+   * the other factory.
    */
   public AttributeBuilder disallowAttributes(String... attributeNames) {
     return this.allowAttributes(attributeNames)
@@ -536,6 +534,10 @@ public class HtmlPolicyBuilder {
    * >{@code rel="..."}</a> to {@code <a href="...">} tags beyond those in
    * {@link #DEFAULT_RELS_ON_TARGETTED_LINKS}.
    * <p>
+   * When {@link PolicyFactory#and} combines two factories that both allow the
+   * link element, a value that one of them skips is not added, even if the other
+   * requires it.
+   *
    * @see #skipRelsOnLinks
    */
   public HtmlPolicyBuilder requireRelsOnLinks(String... linkValues) {
@@ -559,6 +561,14 @@ public class HtmlPolicyBuilder {
   /**
    * Opts out of some of the {@link #DEFAULT_RELS_ON_TARGETTED_LINKS} from being added
    * to links, and reverses previous calls to requireRelsOnLinks with the given link values.
+   * If the policy allows the {@code rel} that the HTML has, a value given here
+   * is also removed from that on each link to which the policy adds values: one
+   * with a {@code target} or {@code xlink:show="new"}, and every link if
+   * the policy requires a value.
+   * <p>
+   * When {@link PolicyFactory#and} combines two factories that both allow the
+   * link element, a value that one of them skips is not added, even if the other
+   * requires it.
    *
    * @see #requireRelsOnLinks
    */
@@ -587,8 +597,9 @@ public class HtmlPolicyBuilder {
    * specifies one in the allowedProtocols white-list.
    * This is done regardless of whether any protocols have been allowed, so
    * allowing the attribute "href" globally with the identity policy but
-   * not white-listing any protocols, effectively disallows the "href"
-   * attribute globally.
+   * not white-listing any protocols, leaves only relative URLs such as
+   * {@code /path} in "href".  One that names a host, such as
+   * {@code //example.org/}, is dropped as well.
    * <p>
    * That default is not itself an allowlist, and {@link PolicyFactory#and}
    * treats it differently from one.  A factory that allowed no protocol,
@@ -731,7 +742,9 @@ public class HtmlPolicyBuilder {
    * property differently; use {@link CssSchema#withOverrides} to say which
    * definition wins.
    *
-   * @param whitelist the CSS properties to allow in a style attribute.
+   * @param whitelist the CSS properties to allow in a style attribute.  Must
+   *     not be null: null is no restriction and can let any style through
+   *     unchecked.
    */
   public HtmlPolicyBuilder allowStyling(CssSchema whitelist) {
     invalidateCompiledState();
@@ -770,9 +783,11 @@ public class HtmlPolicyBuilder {
    * <p>
    * <b>This method only narrows what is allowed; it cannot widen it.</b>  A
    * URL has to clear both the policy given here and the protocol guard built
-   * from {@link #allowUrlProtocols(String...)}, in that order.  The policy
-   * sees each URL without the whitespace around it.  It runs before the guard
-   * has vetted the protocol, so it can be handed a {@code javascript:} URL the
+   * from {@link #allowUrlProtocols(String...)}, in that order.  Calling this
+   * again replaces the policy given before; to require two, pass them
+   * {@linkplain AttributePolicy.Util#join joined}.  The policy sees each URL
+   * without the whitespace around it.  It runs before the guard has vetted the
+   * protocol, so it can be handed a {@code javascript:} URL the
    * builder never allowed.  That is harmless for a policy that only accepts or
    * rejects, since the guard still rejects the URL afterwards, but a policy
    * that rewrites URLs must vet the protocol itself, as
@@ -845,8 +860,7 @@ public class HtmlPolicyBuilder {
     // specifies one in the allowedProtocols white-list.
     // This is done regardless of whether any protocols have been allowed, so
     // allowing the attribute "href" globally with the identity policy but
-    // not white-listing any protocols, effectively disallows the "href"
-    // attribute globally.
+    // not white-listing any protocols, leaves only relative URLs in "href".
     Map<String, AttributeGuardMaker> builder =
         new HashMap<>();
     AttributeGuardMaker identityGuard = new AttributeGuardMaker() {
@@ -860,7 +874,7 @@ public class HtmlPolicyBuilder {
     };
     for (String urlAttributeName : new String[] {
         "action", "archive", "background", "cite", "classid", "codebase", "data",
-        "dsync", "formaction", "href", "icon", "longdesc", "manifest", "poster",
+        "dsync", "environmentmap", "formaction", "href", "icon", "longdesc", "manifest", "poster",
         "profile", "src", "usemap",
         // SVG links: browsers follow xlink:href, the SVG 1.1 spelling of href,
         // on a, use, image and the other elements that accept href.
@@ -949,8 +963,8 @@ public class HtmlPolicyBuilder {
 
     };
     for (String presentationAttributeName : new String[] {
-        "clip-path", "cursor", "fill", "filter", "marker-end", "marker-mid",
-        "marker-start", "mask", "stroke",
+        "clip-path", "cursor", "fill", "filter", "marker", "marker-end",
+        "marker-mid", "marker-start", "mask", "stroke",
     }) {
       builder.put(presentationAttributeName, presentationGuard);
     }
@@ -967,6 +981,23 @@ public class HtmlPolicyBuilder {
                 intermediates.styleUrlPolicy,
                 intermediates.urlAttributePolicy)),
         true);
+  }
+
+  /** What a guarded attribute holds. */
+  enum GuardKind { URL, SRCSET, URL_LIST, STYLE, PRESENTATION, ANIMATION_TARGET }
+
+  /** What the attribute holds if it needs a guard, or null. */
+  static @Nullable GuardKind guardKindOf(String lowerCaseName) {
+    if (!ATTRIBUTE_GUARDS.containsKey(lowerCaseName)) { return null; }
+    switch (lowerCaseName) {
+      case "attributename": return GuardKind.ANIMATION_TARGET;
+      case "style": return GuardKind.STYLE;
+      case "srcset": case "imagesrcset": return GuardKind.SRCSET;
+      case "ping": case "attributionsrc": return GuardKind.URL_LIST;
+      default:
+        return ATTRIBUTE_GUARDS.get(lowerCaseName).trimsValue()
+            ? GuardKind.URL : GuardKind.PRESENTATION;
+    }
   }
 
   /** Whether the attribute holds a URL, or a list of them, by itself. */
@@ -1045,6 +1076,17 @@ public class HtmlPolicyBuilder {
       }
     }
     CompiledState compiled = compilePolicies();
+    // An allowed element that can hold text is a text container unless told
+    // otherwise.  Decided here and not in allowElements(...), so that a later
+    // disallowElements(...) counts too.  A rejected element is not compiled
+    // and grants nothing: under PolicyFactory.and, a grant for it would cancel
+    // a disallowTextIn for the same element in the other factory.
+    for (String elementName : compiled.compiledPolicies.keySet()) {
+      if (!this.textContainers.containsKey(elementName)
+          && METADATA.canContainPlainText(METADATA.indexForName(elementName))) {
+        textContainerSetBuilder.add(elementName);
+      }
+    }
 
     return new PolicyFactory(
         compiled.compiledPolicies,
@@ -1109,6 +1151,7 @@ public class HtmlPolicyBuilder {
               !isLink)));
     }
 
+    RewrittenAttributes rewrittenAttributes;
     // Add guards on top of any custom policies.
     {
       final AttributePolicy urlAttributePolicy =
@@ -1119,6 +1162,17 @@ public class HtmlPolicyBuilder {
       AttributeGuardIntermediates intermediates = new AttributeGuardIntermediates(
           urlAttributePolicy, this.styleUrlPolicy, this.stylingPolicySchema,
           animatableAttributeNames(globalAttrPolicies, attrPolicies.values()));
+      rewrittenAttributes = new RewrittenAttributes(
+          urlAttributePolicy,
+          ATTRIBUTE_GUARDS.get("srcset").makeGuard(intermediates),
+          ATTRIBUTE_GUARDS.get("ping").makeGuard(intermediates),
+          intermediates.cssSchema != null
+              ? stylingPolicy(intermediates.cssSchema, intermediates) : null,
+          AttributePolicy.REJECT_ALL_ATTRIBUTE_POLICY.equals(
+              intermediates.styleUrlPolicy)
+              ? null
+              : AttributePolicy.Util.join(
+                  intermediates.styleUrlPolicy, urlAttributePolicy));
       for (Map.Entry<String, AttributePolicy> e
            : globalAttrPolicies.entrySet()) {
         AttributeGuardMaker guardMaker = guardMakerFor(e.getKey());
@@ -1193,7 +1247,11 @@ public class HtmlPolicyBuilder {
         String attributeName = ape.getKey();
         AttributePolicy policy = AttributePolicy.Util.join(
             elAttrPolicies.get(attributeName), ape.getValue());
-        if (!AttributePolicy.REJECT_ALL_ATTRIBUTE_POLICY.equals(policy)) {
+        // An attribute disallowed globally stays in the map, so that a policy
+        // combined with this one cannot allow it on this element.
+        if (!AttributePolicy.REJECT_ALL_ATTRIBUTE_POLICY.equals(policy)
+            || AttributePolicy.REJECT_ALL_ATTRIBUTE_POLICY.equals(
+                ape.getValue())) {
           attrsBuilder.put(attributeName, policy);
         }
       }
@@ -1203,7 +1261,7 @@ public class HtmlPolicyBuilder {
           new ElementAndAttributePolicies(
               elementName,
               elPolicy, Collections.unmodifiableMap(attrsBuilder),
-              getHtmlTagSkipType(elementName)
+              getHtmlTagSkipType(elementName), rewrittenAttributes
           )
       );
     }
@@ -1217,8 +1275,8 @@ public class HtmlPolicyBuilder {
    * any value into its target on any element, so only an attribute that
    * the policy would keep with any value on any element qualifies: one
    * allowed globally with no value constraint, not narrowed or
-   * disallowed on any element, and needing no guard.  rel and target are
-   * left out because RelsOnLinksPolicy decides a link's rels from them as
+   * disallowed on any element, and needing no guard.  rel, target and
+   * xlink:show are left out because RelsOnLinksPolicy decides a link's rels from them as
    * the sanitizer sees them.
    */
   private static Set<String> animatableAttributeNames(
@@ -1230,7 +1288,8 @@ public class HtmlPolicyBuilder {
       if (AttributePolicy.IDENTITY_ATTRIBUTE_POLICY.equals(e.getValue())
           && guardMakerFor(attributeName) == null
           && !"rel".equals(attributeName)
-          && !"target".equals(attributeName)) {
+          && !"target".equals(attributeName)
+          && !"xlink:show".equals(Strings.toLowerCase(attributeName))) {
         names.add(attributeName);
       }
     }
@@ -1272,7 +1331,8 @@ public class HtmlPolicyBuilder {
         Map<String, AttributePolicy> guarded = new HashMap<>(p.attrPolicies);
         addAttributeNameGuard(guarded, guard);
         e.setValue(new ElementAndAttributePolicies(
-            p.elementName, p.elPolicy, guarded, p.htmlTagSkipType));
+            p.elementName, p.elPolicy, guarded, p.htmlTagSkipType,
+            p.rewrittenAttributes));
       }
     }
   }
@@ -1393,17 +1453,24 @@ public class HtmlPolicyBuilder {
      * example by putting a {@link FilterUrlByProtocolAttributePolicy} ahead
      * of it.  The policy that vets must not be a
      * {@code JoinableAttributePolicy}, since those run after all ordinary
-     * policies, whatever order you add them in:
+     * policies, whatever order you add them in.  Encode the URL too, or a
+     * {@code &} in it starts another parameter of the redirector:
      *
      * <pre>{@code
      * AttributePolicy vetProtocol = new FilterUrlByProtocolAttributePolicy(
      *     Arrays.asList("http", "https"));
+     * AttributePolicy redirect = (element, attribute, url) -> {
+     *   try {
+     *     return "https://example.com/go?u=" + URLEncoder.encode(url, "UTF-8");
+     *   } catch (UnsupportedEncodingException ex) {
+     *     return null;  // Does not happen, as Java always has UTF-8.
+     *   }
+     * };
      * new HtmlPolicyBuilder()
      *     .allowElements("a")
      *     .allowAttributes("href")
      *         .matching(vetProtocol)
-     *         .matching((element, attribute, url) ->
-     *             "https://example.com/go?u=" + url)
+     *         .matching(redirect)
      *         .onElements("a")
      *     .allowUrlProtocols("https");
      * }</pre>
@@ -1412,6 +1479,9 @@ public class HtmlPolicyBuilder {
      * effect on a builder from {@link HtmlPolicyBuilder#disallowAttributes},
      * which already rejects every value.  See that method for how to reject
      * only some.
+     *
+     * @param attrPolicy must not be null: null is ignored, so it is no
+     *     restriction.
      */
     public AttributeBuilder matching(AttributePolicy attrPolicy) {
       this.policy = AttributePolicy.Util.join(this.policy, attrPolicy);
@@ -1471,7 +1541,8 @@ public class HtmlPolicyBuilder {
      */
     public AttributeBuilder matching(
         boolean ignoreCase, String... allowedValues) {
-      return matching(ignoreCase, j8().setOf(allowedValues));
+      // Not setOf, which throws for a repeated value on Java 10 and later.
+      return matching(ignoreCase, new HashSet<>(Arrays.asList(allowedValues)));
     }
 
     /**
@@ -1680,11 +1751,21 @@ public class HtmlPolicyBuilder {
       return false;
     }
 
+    /** Browsers treat this as {@code target="_blank"} on an SVG link. */
+    private static boolean opensNewWindowAsSvg(List<String> attrs) {
+      int show = indexOfAttributeValue("xlink:show", attrs);
+      return show >= 0 && attrs.get(show) != null
+          // As the renderer will write it.
+          && "new".equals(Strings.toLowerCase(Strings.stripHtmlSpaces(
+              Encoding.stripBannedCodeunits(attrs.get(show)))));
+    }
+
     public String apply(String elementName, List<String> attrs) {
       if ((!onlyIfRenamed || "a".equals(Strings.toLowerCase(elementName)))
           && hasLinkUrl(attrs)) {
         // It's a link.
-        boolean hasTarget = indexOfAttributeValue("target", attrs) >= 0;
+        boolean hasTarget = indexOfAttributeValue("target", attrs) >= 0
+            || opensNewWindowAsSvg(attrs);
         if (hasTarget || !extra.isEmpty()) {
           int relIndex = indexOfAttributeValue("rel", attrs);
           String relValue;

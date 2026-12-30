@@ -30,6 +30,7 @@ package org.owasp.html;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import javax.annotation.Nullable;
 
@@ -138,6 +139,15 @@ final class StylingPolicy extends PolicyGuard
     this.installedByBuilder = installedByBuilder;
   }
 
+  /** The same with a change to the policy that it has for URLs. */
+  StylingPolicy withUrlPolicy(UnaryOperator<AttributePolicy> change) {
+    return new StylingPolicy(
+        cssSchema,
+        new UrlPolicyRewriter(change.apply(
+            UrlPolicyRewriter.toAttributePolicy(urlRewriter))),
+        installedByBuilder);
+  }
+
   @Override
   boolean isInstalledByBuilder() {
     return installedByBuilder;
@@ -166,9 +176,32 @@ final class StylingPolicy extends PolicyGuard
       boolean inQuotedIdents;
       String lastToken = null;
 
+      /**
+       * A comma that no value has followed yet.  It is lost if none does, or
+       * if the value before it was dropped, since browsers drop a whole
+       * declaration that has a comma with nothing on one side.
+       */
+      boolean commaPending;
+      /** Whether a value would be the first in its function. */
+      boolean atFunctionStart;
+      /**
+       * For each open function, whether its commas stay when a value is
+       * dropped.  The browser then drops the declaration.  It would read
+       * another color if {@code rgba(0, 0, 0, var(--x))} lost a comma.
+       */
+      final List<Boolean> keepsCommas = new ArrayList<>();
+
+      private void separate() {
+        if (hasTokens) {
+          sanitizedCss.append(commaPending ? " , " : " ");
+        }
+        commaPending = false;
+        atFunctionStart = false;
+      }
+
       private void emitToken(String token) {
         closeQuotedIdents();
-        if (hasTokens) { sanitizedCss.append(' '); }
+        separate();
         sanitizedCss.append(token);
         hasTokens = true;
       }
@@ -185,7 +218,7 @@ final class StylingPolicy extends PolicyGuard
             && urlContent.length() < MAX_CSS_URL_LENGTH) {
           String rewrittenUrl = urlRewriter.apply(urlContent);
           if (rewrittenUrl != null && !rewrittenUrl.isEmpty()) {
-            if (hasTokens) { sanitizedCss.append(' '); }
+            separate();
             sanitizedCss.append("url('");
             appendCssUrlContent(rewrittenUrl, sanitizedCss);
             sanitizedCss.append("')");
@@ -209,8 +242,11 @@ final class StylingPolicy extends PolicyGuard
 
       public void startProperty(String propertyName) {
         if (cssProperties != null) { cssProperties.clear(); }
+        keepsCommas.clear();
         cssProperty = cssSchema.forKey(propertyName);
         hasTokens = false;
+        commaPending = false;
+        atFunctionStart = false;
         propertyStart = sanitizedCss.length();
         if (sanitizedCss.length() != 0) {
           sanitizedCss.append(';');
@@ -223,12 +259,14 @@ final class StylingPolicy extends PolicyGuard
         if (cssProperties == null) { cssProperties = new ArrayList<>(); }
         cssProperties.add(cssProperty);
         String token = Strings.toLowerCase(uncanonToken);
+        keepsCommas.add(!token.endsWith("gradient("));
         String key = cssProperty.fnKeys.get(token);
         cssProperty = key != null
             ? cssSchema.forKey(key)
             : CssSchema.DISALLOWED;
         if (cssProperty != CssSchema.DISALLOWED) {
           emitToken(token);
+          atFunctionStart = true;
         }
         lastToken = token;
       }
@@ -243,7 +281,8 @@ final class StylingPolicy extends PolicyGuard
         int meaning =
             cssProperty.bits
             & (CssSchema.BIT_UNRESERVED_WORD | CssSchema.BIT_URL);
-        if ((meaning & (meaning - 1)) == 0) {  // meaning is unambiguous
+        if ((meaning & (meaning - 1)) == 0  // meaning is unambiguous
+            && !cssProperty.allowsNoQuotedString) {
           if (meaning == CssSchema.BIT_UNRESERVED_WORD
               && token.length() > 2
               && isSafeQuotedIdentifier(token, 1, token.length() - 1)) {
@@ -273,7 +312,13 @@ final class StylingPolicy extends PolicyGuard
       public void punctuation(String token) {
         closeQuotedIdents();
         if (cssProperty.literals.contains(token)) {
-          emitToken(token);
+          if (",".equals(token)
+              && (keepsCommas.isEmpty()
+                  || !keepsCommas.get(keepsCommas.size() - 1))) {
+            commaPending = hasTokens && !atFunctionStart;
+          } else {
+            emitToken(token);
+          }
         }
         lastToken = token;
       }
@@ -286,6 +331,7 @@ final class StylingPolicy extends PolicyGuard
           // On its own it is not a value.  It would keep the name of a
           // property that the schema does not allow, and a browser reads
           // --x:!important as a custom property with an empty value.
+          commaPending = false;
           if (hasTokens) { emitToken("!important"); }
         } else if (cssProperty.literals.contains(token)) {
           emitToken(token);
@@ -298,7 +344,7 @@ final class StylingPolicy extends PolicyGuard
           // survived one pass and vanished on the next.
           if (!inQuotedIdents) {
             inQuotedIdents = true;
-            if (hasTokens) { sanitizedCss.append(' '); }
+            separate();
             sanitizedCss.append('\'');
             hasTokens = true;
           } else {
@@ -329,8 +375,12 @@ final class StylingPolicy extends PolicyGuard
       }
 
       public void endFunction(String token) {
-        if (cssProperty != CssSchema.DISALLOWED) { emitToken(")"); }
+        if (cssProperty != CssSchema.DISALLOWED) {
+          commaPending = false;
+          emitToken(")");
+        }
         cssProperty = cssProperties.remove(cssProperties.size() - 1);
+        keepsCommas.remove(keepsCommas.size() - 1);
         lastToken = ")";
       }
     });

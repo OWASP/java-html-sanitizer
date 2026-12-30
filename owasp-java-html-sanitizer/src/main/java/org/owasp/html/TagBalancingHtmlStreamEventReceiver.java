@@ -30,7 +30,9 @@ package org.owasp.html;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 
@@ -66,6 +68,8 @@ public class TagBalancingHtmlStreamEventReceiver
   private boolean policyOnlyTableMayBeOpen;
   /** Prevents nested balancing from replacing a prepared policy result. */
   private boolean preparingPreparedPolicyStart;
+  /** The attributes of the last start tag that came in. */
+  private List<String> attrsOfStart = Collections.emptyList();
   /**
    * Whether the tag or text being balanced is inserted under SVG or MathML
    * rules below.  A browser reconstructs its active formatting elements only
@@ -207,6 +211,8 @@ public class TagBalancingHtmlStreamEventReceiver
    */
   private final BitSet clearedFormPointerTargets = new BitSet();
   private final IntVector toResumeInReverse = new IntVector();
+  /** Marks formatting still to resume when a dt or dd ended another. */
+  private static final int FROM_DT_OR_DD = 2;
   /** Parallel flags: formatting queued by the list-item-start walk. */
   private final IntVector resumeOnlyOutsideRawText = new IntVector();
   /** Formatting, or the item, opened after a list-item-start closure. */
@@ -249,11 +255,17 @@ public class TagBalancingHtmlStreamEventReceiver
   private static final int UNRECOGNIZED_TAG =
       METADATA.indexForName(HtmlElementNames.CUSTOM_ELEMENT_NAME);
   private static final int A_TAG = METADATA.indexForName("a");
+  private static final int NOBR_TAG = METADATA.indexForName("nobr");
   private static final int BODY_TAG = METADATA.indexForName("body");
+  private static final int BUTTON_TAG = METADATA.indexForName("button");
   private static final int COL_TAG = METADATA.indexForName("col");
   private static final int COLGROUP_TAG = METADATA.indexForName("colgroup");
+  private static final int DD_TAG = METADATA.indexForName("dd");
+  private static final int DL_TAG = METADATA.indexForName("dl");
+  private static final int DT_TAG = METADATA.indexForName("dt");
   private static final int FORM_TAG = METADATA.indexForName("form");
   private static final int LI_TAG = METADATA.indexForName("li");
+  private static final int DIR_TAG = METADATA.indexForName("dir");
   private static final int OL_TAG = METADATA.indexForName("ol");
   private static final int OPTION_TAG = METADATA.indexForName("option");
   private static final int OPTGROUP_TAG = METADATA.indexForName("optgroup");
@@ -265,6 +277,8 @@ public class TagBalancingHtmlStreamEventReceiver
   private static final int TH_TAG = METADATA.indexForName("th");
   private static final int TEMPLATE_TAG = METADATA.indexForName("template");
   private static final int TBODY_TAG = METADATA.indexForName("tbody");
+  private static final int TFOOT_TAG = METADATA.indexForName("tfoot");
+  private static final int THEAD_TAG = METADATA.indexForName("thead");
   private static final int TR_TAG = METADATA.indexForName("tr");
   private static final int NO_OUTPUT_ELEMENT = -1;
   private static final int POLICY_ONLY_TABLE_CONTEXT = -2;
@@ -318,6 +332,17 @@ public class TagBalancingHtmlStreamEventReceiver
     // puts it.
     LIST_ITEM_START_BARRIERS.set(METADATA.indexForName("option"));
     LIST_ITEM_START_BARRIERS.set(METADATA.indexForName("optgroup"));
+  }
+  /** The elements that a browser's search for an open button stops at. */
+  private static final BitSet BUTTON_START_BARRIERS = new BitSet();
+  static {
+    for (String name : new String[] {
+             "applet", "caption", "html", "marquee", "object", "select",
+             "table", "td", "template", "th",
+         }) {
+      int index = METADATA.indexForName(name);
+      if (index != UNRECOGNIZED_TAG) { BUTTON_START_BARRIERS.set(index); }
+    }
   }
   static {
     for (String name : new String[] { "table", "tbody", "tfoot", "thead", "tr" }) {
@@ -422,11 +447,86 @@ public class TagBalancingHtmlStreamEventReceiver
     /** Whether an HTML ordered or unordered list is open in the output. */
     boolean hasOpenHtmlOutputList();
 
+    /** Whether no element of the output keeps an item from ending others. */
+    boolean itemCouldEndOneAroundTheOutput();
+
+    /** Whether a browser may read it as one of SVG or MathML. */
+    boolean innermostOutputElementMayBeForeign();
+
+    /** Whether text here is left out for {@code disallowTextIn}. */
+    boolean isTextDisallowedHere();
+
+    /**
+     * Whether a dropped element in the open {@code dt}, {@code dd} or
+     * {@code button} that this start tag ends hides its text.
+     */
+    boolean endsAnElementWithHiddenText(String elementName);
+
+    /**
+     * Closes the elements that the end tag of an {@code svg} or {@code math}
+     * in them has ended in a browser.
+     */
+    void closeOutputEndedByAnother();
+
     /** Number of non-void elements currently open in the emitted stream. */
     int outputNestingDepth();
 
     /** Innermost non-void element currently open in the emitted stream. */
     @Nullable String outputContainerElementName();
+
+    /** Whether application code decides what the element is emitted as. */
+    boolean hasCustomElementPolicy(String elementName);
+
+    /** Whether the element is allowed and always comes out as itself. */
+    boolean keepsElementAsItself(String elementName);
+
+    /** The same, also if the tag has no attributes. */
+    boolean keepsElementWithoutAttributes(String elementName);
+
+    /**
+     * The name under which the element comes out if it has no attributes, also
+     * if application code decides that, or null if it does not come out.
+     */
+    @Nullable String plainOutputName(String elementName);
+
+    /**
+     * What the policy would emit for the start tag, or null for nothing.  The
+     * next start tag that the policy gets has to be this one.
+     */
+    @Nullable String outputNameForStartTag(
+        String elementName, List<String> attrs);
+
+    /**
+     * Whether the start tag comes out, under any name.  This can run the
+     * policies of the application on a copy of the attributes.
+     */
+    boolean keepsStartTag(String elementName, List<String> attrs);
+
+    /**
+     * Opens an element again that it dropped.  Nothing is reported.
+     *
+     * @param hideText whether text in it is left out, but not elements.
+     */
+    void openDroppedTagAgain(
+        String elementName, boolean hideText, boolean suppressContent);
+
+    /** Whether an HTML table, or a part, is still open in the output. */
+    boolean hasOpenOutputTablePart();
+
+    /** Whether a cell or caption is open in the output, with no table in it. */
+    boolean isDirectlyInCell();
+
+    /** Whether a template that is surely an HTML one is open in the output. */
+    boolean hasOpenHtmlOutputTemplate();
+
+    /** Whether a browser would read the tag as one of SVG or MathML. */
+    boolean startTagIsForeignInOutput(String elementName, List<String> attrs);
+
+    /**
+     * Whether all lists that are open in the input, of which there is one at
+     * least, are of kinds that the policy keeps, but closed in the output.
+     */
+    boolean isListClosedOnlyInOutput();
   }
 
   /**
@@ -561,6 +661,11 @@ public class TagBalancingHtmlStreamEventReceiver
    * here keeps that content suppressed.
    */
   private int droppedSkippableDepth;
+  /**
+   * The pushed-out tables and parts that hide text and are open again as
+   * dropped elements below.
+   */
+  private final BitSet hidingTextWhilePushedOut = new BitSet();
 
   /** Number of untracked option starts inside a suppressed mapped select. */
   private int droppedSuppressedOptionDepth;
@@ -621,7 +726,10 @@ public class TagBalancingHtmlStreamEventReceiver
 
   /**
    * Sets the maximum element nesting depth.  A start tag that would nest the
-   * output deeper is dropped.  When the receiver below was built by
+   * output deeper is dropped.  There is no limit until this is called, and
+   * the time that an event takes grows with the depth, so call it before
+   * sending events for input that is not trusted.
+   * {@link HtmlSanitizer#sanitize} uses 256.  When the receiver below was built by
    * {@link PolicyFactory#apply(HtmlStreamEventReceiver, HtmlChangeListener,
    * Object)}, its listener hears of the dropped tag through
    * {@link HtmlChangeListener#discardedTag}.  The limit may be changed while
@@ -785,6 +893,7 @@ public class TagBalancingHtmlStreamEventReceiver
     outputlessTablePartsOpenedAtEvent = -1;
     openTagEvent = 0;
     droppedSkippableDepth = 0;
+    hidingTextWhilePushedOut.clear();
     droppedSuppressedOptionDepth = 0;
     droppedSuppressedOptionOwnsPolicyEntry = false;
     droppedSuppressedOptionStackDepth = -1;
@@ -794,11 +903,30 @@ public class TagBalancingHtmlStreamEventReceiver
     suppressedMappedForeignTableResumeDepth = -1;
   }
 
-  public void openTag(String elementName, List<String> attrs) {
+  /**
+   * The list, or a copy of it if it is of a kind that may not allow changes.
+   * A policy changes the list.  A preprocessor, or a caller that sends the
+   * events itself, can pass a fixed-size one, which would fail only on input
+   * that needs a change.
+   */
+  static List<String> changeable(@Nullable List<String> attrs) {
+    return attrs instanceof LinkedList || attrs instanceof ArrayList
+        ? attrs
+        : attrs == null ? new LinkedList<>()
+        : new LinkedList<>(attrs);
+  }
+
+  public void openTag(String elementName, List<String> givenAttrs) {
+    List<String> attrs = changeable(givenAttrs);
+    attrsOfStart = attrs;
     retirePendingUnrecognizedHtmlTextElement();
     resetMappedForeignTableSuppressionIfPolicyEnded();
     resetDroppedSuppressedTableIfPolicyEnded();
     syncOutputSelectState();
+    // Before anything here depends on where the tag comes out.
+    if (underlying instanceof OpenTagOutputPolicy) {
+      ((OpenTagOutputPolicy) underlying).closeOutputEndedByAnother();
+    }
     currentStartClosedListItem = false;
     ++openTagEvent;
     if (DEBUG) {
@@ -814,6 +942,7 @@ public class TagBalancingHtmlStreamEventReceiver
       htmlInputSelectIsOpen = false;
     }
     closeOpenHtmlOptionForStart(elIndex);
+    closeDroppedOptionsForStart(elIndex);
     boolean parsingTemplateContents =
         elIndex == FORM_TAG && hasOpenTemplateElement();
     boolean formElementPointerWasSet =
@@ -1128,12 +1257,12 @@ public class TagBalancingHtmlStreamEventReceiver
       return;
     }
 
-    if (elIndex == A_TAG) {
-      // A browser ends a link when the next begins, and drops the old link
-      // from its list of active formatting elements, so a link closed with an
+    if (elIndex == A_TAG || elIndex == NOBR_TAG) {
+      // A browser ends a link or nobr when the next begins, and drops the old
+      // one from its list of active formatting elements, so one closed with an
       // earlier container and queued to resume is not resumed around content
       // after the new one either.
-      forgetQueuedFormatting(A_TAG);
+      forgetQueuedFormatting(elIndex);
     }
     int formTableContext = elIndex == FORM_TAG
         ? formStartTagTableContext(
@@ -1552,6 +1681,19 @@ public class TagBalancingHtmlStreamEventReceiver
     return false;
   }
 
+  /**
+   * Whether the policy renames the element, which has no attributes, to a part
+   * of a table, or drops the table that would be around the parts that follow.
+   */
+  private boolean comesOutInsideTable(int elIndex) {
+    if (!(underlying instanceof OpenTagOutputPolicy)) { return false; }
+    String outputName = ((OpenTagOutputPolicy) underlying).plainOutputName(
+        METADATA.canonNameForIndex(elIndex));
+    if (outputName == null) { return elIndex == TABLE_TAG; }
+    return !"table".equals(outputName)
+        && TABLE_PARTS.get(METADATA.indexForName(outputName));
+  }
+
   /** Whether input balancing alone cannot place this output start safely. */
   private boolean outputStartNeedsTablePreparation(
       String inputElementName, String outputElementName, int tableContext) {
@@ -1607,6 +1749,7 @@ public class TagBalancingHtmlStreamEventReceiver
             .retireOutputTableForForm(true)) {
       markRetiredTableDescendants(tableContext);
       pushedOut.set(tableContext);
+      hidingTextWhilePushedOut.clear(tableContext);
       outputTableUnavailable.set(tableContext);
     }
   }
@@ -1796,6 +1939,7 @@ public class TagBalancingHtmlStreamEventReceiver
     if (inputUsesForeignContentRules && outputUsesForeignContentRules) {
       return -1;
     }
+    boolean isInCell = false;
     for (int i = openElements.size(); --i >= 0;) {
       int inputElement = openElements.get(i);
       int outputElement = outputElements.get(i);
@@ -1805,7 +1949,8 @@ public class TagBalancingHtmlStreamEventReceiver
           int policyContext = policyOnlyFormTableContext();
           if (policyContext != -1) { return policyContext; }
           if (outputForeignContentRootName() != null) { return -1; }
-          return impliedInputTables.get(i) ? -1 : INPUT_ONLY_TABLE_CONTEXT;
+          return isInCell || impliedInputTables.get(i)
+              ? -1 : INPUT_ONLY_TABLE_CONTEXT;
         }
         // A table that policy dropped or renamed cannot put the sanitized
         // output in a table insertion mode.  Following that output context
@@ -1821,6 +1966,8 @@ public class TagBalancingHtmlStreamEventReceiver
           && !outputElementsInForeignContent.get(i)) {
         return i;
       }
+      isInCell |= inputElement == TD_TAG || inputElement == TH_TAG
+          || inputElement == CAPTION_TAG;
     }
     return policyOnlyFormTableContext();
   }
@@ -1859,6 +2006,7 @@ public class TagBalancingHtmlStreamEventReceiver
         // cells that follow.
         markRetiredTableDescendants(tableContext);
         pushedOut.set(tableContext);
+        hidingTextWhilePushedOut.clear(tableContext);
         outputTableUnavailable.set(tableContext);
       }
     } else {
@@ -1924,6 +2072,7 @@ public class TagBalancingHtmlStreamEventReceiver
   private boolean shouldSendClose(int stackIndex) {
     return sentToUnderlying.get(stackIndex)
         && (!pushedOut.get(stackIndex)
+            || hidingTextWhilePushedOut.get(stackIndex)
             || isRetiredInputTable(stackIndex)
             || pushedMappedTemplateOutputOpen.get(stackIndex));
   }
@@ -1931,6 +2080,7 @@ public class TagBalancingHtmlStreamEventReceiver
   /** A pushed table retained as an outputless policy-stack entry. */
   private boolean isRetiredInputTable(int stackIndex) {
     return pushedOut.get(stackIndex)
+        && sentToUnderlying.get(stackIndex)
         && outputTableUnavailable.get(stackIndex)
         && openElements.get(stackIndex) == TABLE_TAG;
   }
@@ -2219,7 +2369,25 @@ public class TagBalancingHtmlStreamEventReceiver
     PushedOutTablePolicy policy = pushedOutTablePolicy();
     if (policy != null
         && shouldSuppressTablePart(inputElementIndex, implied)) {
-      policy.openTagWithoutOutput(inputElementName, attrs);
+      if (inputElementIndex == TD_TAG || inputElementIndex == TH_TAG
+          || inputElementIndex == CAPTION_TAG) {
+        policy.openTagWithoutOutput(inputElementName, attrs);
+      } else {
+        // A cell in it that the policy drops can still show its text.
+        policy.openTagWithoutOutputWithInheritedTextGate(
+            inputElementName, attrs);
+      }
+      return NO_OUTPUT_ELEMENT;
+    }
+    if (policy != null && isPartWithoutTable(inputElementIndex, attrs)) {
+      // Its text lands around it, where it may be left out, as in a video.
+      policy.openTagWithoutOutputWithInheritedTextGate(inputElementName, attrs);
+      return NO_OUTPUT_ELEMENT;
+    }
+    if (policy != null && inputElementIndex == LI_TAG
+        && isItemWithoutList(attrs)) {
+      // On its own the item could end one of the page.
+      policy.openTagWithoutOutputWithInheritedTextGate(inputElementName, attrs);
       return NO_OUTPUT_ELEMENT;
     }
     if (policy != null
@@ -2250,6 +2418,14 @@ public class TagBalancingHtmlStreamEventReceiver
         return false;
       }
       if (outputTableUnavailable.get(i)) { return true; }
+      if (pushedOut.get(i)) {
+        // A table that was closed for content in front of it opens again.
+        if (openElements.get(i) == TABLE_TAG
+            && outputElements.get(i) == TABLE_TAG) {
+          return false;
+        }
+        continue;
+      }
       if (openElements.get(i) == TABLE_TAG) {
         int outputElement = outputElements.get(i);
         return sentToUnderlying.get(i)
@@ -2268,6 +2444,75 @@ public class TagBalancingHtmlStreamEventReceiver
       }
     }
     return false;
+  }
+
+  /**
+   * Whether a list item would be emitted with nothing around it that keeps it
+   * from ending one of the page, although the policy allows lists.  That
+   * happens after a list was closed only in the output, or was left behind by a
+   * form or a part of a table.
+   */
+  private boolean isItemWithoutList(List<String> attrs) {
+    if (!(underlying instanceof OpenTagOutputPolicy)) { return false; }
+    OpenTagOutputPolicy policy = (OpenTagOutputPolicy) underlying;
+    boolean keepsItem = policy.keepsElementAsItself("li");
+    if (keepsItem && policy.isListClosedOnlyInOutput()) { return true; }
+    return policy.itemCouldEndOneAroundTheOutput()
+        && !policy.startTagIsForeignInOutput("li", attrs)
+        && (keepsItem
+            || policy.hasCustomElementPolicy("li")
+                && "li".equals(policy.outputNameForStartTag("li", attrs)))
+        && "ul".equals(policy.plainOutputName("ul"));
+  }
+
+  /**
+   * Whether a part of a table would be emitted with no table around it, or
+   * directly in a cell or caption, although the policy allows tables.  That
+   * happens inside a dropped template or noscript.  A browser ignores the tag,
+   * or ends the cell for it, which may be one of the page.
+   */
+  private boolean isPartWithoutTable(int elIndex, List<String> attrs) {
+    if (elIndex == TABLE_TAG || !TABLE_PARTS.get(elIndex)
+        || !(underlying instanceof OpenTagOutputPolicy)) {
+      return false;
+    }
+    OpenTagOutputPolicy policy = (OpenTagOutputPolicy) underlying;
+    // Nothing below can be the table if the policy has closed it, for instance
+    // for an HTML element in an svg that it dropped.
+    if (policy.hasOpenOutputTablePart()) {
+      for (int i = openElements.size(); --i >= 0;) {
+        if (pushedOut.get(i)) { continue; }
+        if (openElements.get(i) == TABLE_TAG) {
+          // The policy closes it for content that is directly in a row, such as
+          // that of a cell that it drops.
+          if (!policy.isDirectlyInCell()) { return false; }
+          break;
+        }
+        if (!sentToUnderlying.get(i)
+            || outputElementsInForeignContent.get(i)) {
+          continue;
+        }
+        int outputElement = outputElements.get(i);
+        if (outputElement == TABLE_TAG) { return false; }
+        if (outputElement == TD_TAG || outputElement == TH_TAG
+            || outputElement == CAPTION_TAG) {
+          break;
+        }
+      }
+    }
+    String elementName = METADATA.canonNameForIndex(elIndex);
+    if (!(policy.keepsElementAsItself("table")
+          || policy.hasCustomElementPolicy("table"))
+        || policy.hasOpenHtmlOutputTemplate()
+        || policy.startTagIsForeignInOutput(elementName, attrs)) {
+      return false;
+    }
+    if (policy.keepsElementAsItself(elementName)) { return true; }
+    if (!policy.hasCustomElementPolicy(elementName)) { return false; }
+    String outputName = policy.outputNameForStartTag(elementName, attrs);
+    return outputName != null
+        && TABLE_PARTS.get(METADATA.indexForName(
+            HtmlLexer.canonicalElementName(outputName)));
   }
 
   /** Whether an unavailable logical table also emitted no element. */
@@ -2515,6 +2760,46 @@ public class TagBalancingHtmlStreamEventReceiver
       }
     }
 
+    // A dt or dd start tag closes an open dt or dd in the same way, and a
+    // button start tag closes an open button.
+    if ((elIndex == DT_TAG || elIndex == DD_TAG || elIndex == BUTTON_TAG)
+        && mayCloseOpenListItem
+        && !contentGoesIntoRawTextElement()
+        && !listItemStartPoppedForwardedForeignRoot()) {
+      int toClose = descriptionOrButtonToCloseForStart(
+          elIndex, foreignRootBoundary);
+      if (toClose >= 0) {
+        boolean wasClosingListItemForStart = closingListItemForStart;
+        closingListItemForStart = true;
+        // The input has no such table, but formatting that it ended after one
+        // is still open here.  It must not pile up around many buttons.
+        boolean mayHaveEndedFormatting = elIndex == BUTTON_TAG
+            && impliedInputTables.nextSetBit(toClose) >= 0;
+        int nQueued = toResumeInReverse.size();
+        try {
+          closeStackFrom(toClose, openElements.get(toClose));
+        } finally {
+          closingListItemForStart = wasClosingListItemForStart;
+        }
+        // A browser reconstructs formatting around the next button, but
+        // inside the next dt or dd.  A link does not go on in any of them.
+        resumeFormatting &= elIndex == BUTTON_TAG;
+        if (elIndex == BUTTON_TAG) { forgetQueuedFormatting(A_TAG); }
+        // Before, all of the queue went on around the next dt or dd.
+        for (int i = toResumeInReverse.size();
+             --i >= (elIndex == BUTTON_TAG ? nQueued : 0);) {
+          if (elIndex != BUTTON_TAG) {
+            resumeOnlyOutsideRawText.set(i, FROM_DT_OR_DD);
+          } else if (mayHaveEndedFormatting
+                     && openElements.lastIndexOf(toResumeInReverse.get(i))
+                        >= 0) {
+            toResumeInReverse.remove(i);
+            resumeOnlyOutsideRawText.remove(i);
+          }
+        }
+      }
+    }
+
     // Content that goes into a forwarded SVG or MathML root is contained by
     // the foreign element, or the integration point, inside that root, not
     // by the HTML entries below it: those imply nothing for it, so it is
@@ -2579,10 +2864,18 @@ public class TagBalancingHtmlStreamEventReceiver
         // table, while the dropped entries stay where they are, so that the
         // cell's end tag still closes the option it holds (#492).  A
         // container the policy renamed into table structure is closed
-        // instead, since the select cannot go inside it either.
+        // instead, since the select cannot go inside it either.  The list
+        // that a list item implies is no part of a table either, nor is the
+        // table that a cell implies in a dropped noscript in a dropped cell.
         int outputTableEntry = -1;
-        if (startPos < impliedElIndices.length
-            && impliedElIndices[startPos] == SELECT_TAG
+        int firstImplied = startPos < impliedElIndices.length
+            ? impliedElIndices[startPos] : UNRECOGNIZED_TAG;
+        boolean impliedOutsideTable =
+            firstImplied == SELECT_TAG || firstImplied == UL_TAG
+            || firstImplied == TABLE_TAG
+            // That in a select is for this stack only.  See below.
+            || firstImplied == LI_TAG && top != SELECT_TAG;
+        if (impliedOutsideTable
             && container >= 0
             && sentToUnderlying.get(container)) {
           int below = container;
@@ -2600,17 +2893,24 @@ public class TagBalancingHtmlStreamEventReceiver
             outputTableEntry = below;
           }
         }
-        if (startPos < impliedElIndices.length
-            && impliedElIndices[startPos] == SELECT_TAG
+        // Unless the policy makes a part of the table of it.
+        if (impliedOutsideTable
+            && firstImplied != SELECT_TAG
+            && (outputTableEntry >= 0 || top == COLGROUP_TAG)
+            && comesOutInsideTable(firstImplied)) {
+          impliedOutsideTable = false;
+        }
+        if (impliedOutsideTable
             && container >= 0
             && (outputTableEntry >= 0
-                || !canHold(SELECT_TAG, top, container))) {
+                || (firstImplied == SELECT_TAG || top == COLGROUP_TAG)
+                    && !canHold(firstImplied, top, container))) {
           if (outputTableEntry < 0) {
             mayOpenAtNestingLimit &= prepareForContent(
-                SELECT_TAG, false, impliedTableEscapesSyntheticSelect);
+                firstImplied, false, impliedTableEscapesSyntheticSelect);
           } else if (outputTableEntry < container
               || TABLE_CONTEXT.get(openElements.get(outputTableEntry))) {
-            pushOutTable(outputTableEntry);
+            pushOutTableBelowDropped(outputTableEntry, container);
           } else {
             closeStackFrom(container, openElements.get(container));
           }
@@ -2854,6 +3154,15 @@ public class TagBalancingHtmlStreamEventReceiver
         && !toResumeInReverse.isEmpty()
         && formattingWaitsUntilAfterRawText
         && contentGoesIntoRawTextElement();
+    // Around text that the policy leaves out, the formatting of the dt or dd
+    // before would show it.
+    if (!toResumeInReverse.isEmpty()
+        && resumeOnlyOutsideRawText.getLast() == FROM_DT_OR_DD
+        && underlying instanceof OpenTagOutputPolicy
+        && ((OpenTagOutputPolicy) underlying)
+            .isTextDisallowedHere()) {
+      resumeFormatting = false;
+    }
     while (resumeFormatting
         && !insertionPointIsInForeignContent
         && !intoRawTextElement
@@ -3101,6 +3410,37 @@ public class TagBalancingHtmlStreamEventReceiver
     }
   }
 
+  /**
+   * Closes the dropped options at the top of the stack, with the selects that
+   * were implied for them, if another option or group follows.  They nest
+   * nothing in the output, but would take up its nesting limit.  The outermost
+   * select, which can be one of the input, stays open, and so does a group that
+   * an option may be in.
+   */
+  private void closeDroppedOptionsForStart(int elIndex) {
+    if (elIndex != OPTION_TAG && elIndex != OPTGROUP_TAG) { return; }
+    int select = -1;
+    for (int i = openElements.size(); --i >= 0;) {
+      int element = openElements.get(i);
+      if (outputElements.get(i) != NO_OUTPUT_ELEMENT || pushedOut.get(i)
+          || inputElementsInForeignContent.get(i)
+          || !passthroughDepths.isEmpty() && passthroughDepths.getLast() > i) {
+        break;
+      }
+      if (element == SELECT_TAG) {
+        select = i;
+      } else if (element != OPTION_TAG
+                 && !(element == OPTGROUP_TAG && elIndex == OPTGROUP_TAG
+                      && !contentIsSkippable("optgroup"))
+                 && !isNeverSentImpliedListItem(i)) {
+        break;
+      }
+    }
+    if (select >= 0 && select + 1 < openElements.size()) {
+      closeStackFrom(select + 1, openElements.get(select + 1));
+    }
+  }
+
   /** Closes an output option that the next option start makes its sibling. */
   private void closeOpenHtmlOptionForStart(int elIndex) {
     if (elIndex != OPTION_TAG) { return; }
@@ -3250,6 +3590,7 @@ public class TagBalancingHtmlStreamEventReceiver
       clearedFormPointerTargets.set(
           destination, clearedFormPointerTargets.get(source));
       pushedOut.set(destination);
+      hidingTextWhilePushedOut.clear(destination);
       impliedInputTables.set(destination, impliedInputTables.get(source));
       outputlessImpliedSelects.set(
           destination, outputlessImpliedSelects.get(source));
@@ -3737,6 +4078,58 @@ public class TagBalancingHtmlStreamEventReceiver
     return -1;
   }
 
+  /**
+   * The index of the open {@code dt} or {@code dd} that a start tag of either
+   * ends in a browser, or of the {@code button} that a {@code button} start
+   * tag ends, or -1.  What the output holds decides, as for a list item.
+   */
+  private int descriptionOrButtonToCloseForStart(
+      int elIndex, int foreignRootBoundary) {
+    boolean isButton = elIndex == BUTTON_TAG;
+    for (int i = openElements.size(), floor = Math.max(0, foreignRootBoundary);
+         --i >= floor;) {
+      if (inputElementsInForeignContent.get(i)
+          || outputElementsInForeignContent.get(i)) {
+        return -1;
+      }
+      int outputElement = outputElements.get(i);
+      if (outputElement == NO_OUTPUT_ELEMENT || pushedOut.get(i)) {
+        if (!isButton && !pushedOut.get(i)
+            && LIST_ITEM_START_BARRIERS.get(openElements.get(i))
+            && underlying instanceof OpenTagOutputPolicy) {
+          // The policy ends the item in the output only, if the tag comes out.
+          // Ended here, the end tag of a dropped list would be that of the
+          // outer one.
+          return -1;
+        }
+        continue;
+      }
+      if (isButton
+          ? outputElement == BUTTON_TAG
+          : outputElement == DT_TAG || outputElement == DD_TAG) {
+        return outputElement == openElements.get(i) && shouldSendClose(i)
+            // The policy then ends it in the output only.
+            && !(underlying instanceof OpenTagOutputPolicy
+                 && ((OpenTagOutputPolicy) underlying)
+                     .endsAnElementWithHiddenText(
+                         METADATA.canonNameForIndex(elIndex)))
+            // If the tag is dropped, it ends no button, and no item with
+            // another element open in it.
+            && !((isButton || i != openElements.size() - 1)
+                 && underlying instanceof OpenTagOutputPolicy
+                 && !((OpenTagOutputPolicy) underlying).keepsStartTag(
+                     METADATA.canonNameForIndex(elIndex), attrsOfStart))
+            ? i : -1;
+      }
+      if (isButton
+          ? BUTTON_START_BARRIERS.get(outputElement)
+          : LIST_ITEM_START_BARRIERS.get(outputElement)) {
+        return -1;
+      }
+    }
+    return -1;
+  }
+
   /** Whether the current stack is inside the sibling opened by this rule. */
   private boolean isInsideItemOpenedAfterListItemStart() {
     for (int i = openElements.size(); --i >= 0;) {
@@ -3889,8 +4282,44 @@ public class TagBalancingHtmlStreamEventReceiver
         && canContain(elIndex, container, containerIndexOnStack);
   }
 
+  /**
+   * Whether this entry is a list that the policy dropped although it allows
+   * {@code ul} and {@code li}: a {@code dir}, or an {@code ol} that it does
+   * not allow.  Its items need a {@code ul} then, as those of a dropped
+   * {@code menu} get one, and its other content needs no item.  With no list
+   * in the output, an item would end the list item of the page that holds the
+   * output.
+   */
+  private boolean isDroppedListOfAnotherKind(int entry) {
+    if (entry < 0 || entry >= openElements.size()
+        || !(underlying instanceof OpenTagOutputPolicy)) {
+      return false;
+    }
+    int element = openElements.get(entry);
+    if ((element != DIR_TAG && element != OL_TAG)
+        || pushedOut.get(entry)
+        || !sentToUnderlying.get(entry)) {
+      return false;
+    }
+    OpenTagOutputPolicy policy = (OpenTagOutputPolicy) underlying;
+    // An item ends a dir in SVG or MathML, as an HTML tag does there.
+    if (outputElements.get(entry) != NO_OUTPUT_ELEMENT
+        && !(element == DIR_TAG
+             && (outputElementsInForeignContent.get(entry)
+                 || policy.innermostOutputElementMayBeForeign()))) {
+      return false;
+    }
+    return (policy.keepsElementAsItself("ul")
+            || policy.hasCustomElementPolicy("ul"))
+        && (policy.keepsElementAsItself("li")
+            || policy.hasCustomElementPolicy("li"));
+  }
+
   /** Uses a physically open mapped table for its input table-part tokens. */
   private int effectiveContainer(int child, int containerIndexOnStack) {
+    if (isDroppedListOfAnotherKind(containerIndexOnStack)) {
+      return BODY_TAG;
+    }
     if (child >= 0
         && TABLE_PARTS.get(child)
         && containerIndexOnStack >= 0
@@ -4056,6 +4485,9 @@ public class TagBalancingHtmlStreamEventReceiver
         && !outputTableUnavailable.get(containerIndexOnStack)
         && !outputElementsInForeignContent.get(containerIndexOnStack)
         && outputElements.get(containerIndexOnStack) == TABLE_TAG) {
+      if (wouldNestInputElement(containerIndexOnStack, TABLE_TAG, child)) {
+        return openElements.get(containerIndexOnStack);
+      }
       return TABLE_TAG;
     }
     if (child >= 0
@@ -4087,6 +4519,9 @@ public class TagBalancingHtmlStreamEventReceiver
                   || (child == OPTION_TAG
                       && !hasOutputlessTemplateBelow(
                           containerIndexOnStack))))
+          && !(TABLE_PARTS.get(child)
+              && wouldNestInputElement(
+                  containerIndexOnStack, outputContainer, child))
           && impliedPathEndsInContainer(outputContainer, child)) {
         return outputContainer;
       }
@@ -4109,6 +4544,25 @@ public class TagBalancingHtmlStreamEventReceiver
     return name == null
         ? UNRECOGNIZED_TAG
         : METADATA.indexForName(HtmlLexer.canonicalElementName(name));
+  }
+
+  /**
+   * Whether the child would get the container's own input element around it
+   * again if judged by the table structure that the policy made of that
+   * element.  With tr emitted as table, each td in a row would imply another
+   * row in it, one level deeper than the last.
+   */
+  private boolean wouldNestInputElement(
+      int stackIndex, int outputContainer, int child) {
+    int element = openElements.get(stackIndex);
+    if (element == outputContainer || !TABLE_CONTEXT.get(outputContainer)) {
+      return false;
+    }
+    if (element == child) { return true; }
+    for (int implied : METADATA.impliedElements(outputContainer, child)) {
+      if (implied == element) { return true; }
+    }
+    return false;
   }
 
   /** Whether a generated wrapper path can actually contain the child. */
@@ -4139,6 +4593,89 @@ public class TagBalancingHtmlStreamEventReceiver
   }
 
   /**
+   * Pushes out the table around dropped elements that stay open.  The policy
+   * ends elements by name, so it has to end those first: sent later, their end
+   * tags could end the row of an outer table.  It then opens them again, so
+   * that it still hides the text that is in one of them, or in a table that is
+   * to have no text in it.
+   */
+  private void pushOutTableBelowDropped(int tableEntry, int top) {
+    if (!(underlying instanceof OpenTagOutputPolicy)) {
+      pushOutTable(tableEntry);
+      return;
+    }
+    OpenTagOutputPolicy policy = (OpenTagOutputPolicy) underlying;
+    @Nullable PushedOutTablePolicy tablePolicy = pushedOutTablePolicy();
+    BitSet ended = new BitSet();
+    BitSet suppressing = new BitSet();
+    // Those that hide text, innermost first.
+    List<String> forwardedNames = new ArrayList<>();
+    IntVector forwardedSerials = new IntVector();
+    IntVector forwardedDepths = new IntVector();
+    for (int i = top; i > tableEntry; --i) {
+      while (!passthroughDepths.isEmpty() && passthroughDepths.getLast() > i) {
+        String name = passthroughNames.get(passthroughNames.size() - 1);
+        if (contentIsSkippable(name)) {
+          forwardedNames.add(name);
+          forwardedSerials.add(passthroughSerials.getLast());
+          forwardedDepths.add(passthroughDepths.getLast());
+        }
+        popPassthrough(true);
+      }
+      if (!shouldSendClose(i)) { continue; }
+      suppressing.set(
+          i, tablePolicy != null
+             && tablePolicy.isSuppressingOutputAndContent());
+      underlying.closeTag(METADATA.canonNameForIndex(openElements.get(i)));
+      ended.set(i);
+    }
+    int table = tableEntry;
+    while (table > 0 && openElements.get(table) != TABLE_TAG) { --table; }
+    pushOutTable(tableEntry);
+    for (int i = table; i <= tableEntry; ++i) {
+      String name = METADATA.canonNameForIndex(openElements.get(i));
+      if (pushedOut.get(i) && sentToUnderlying.get(i) && !shouldSendClose(i)
+          && contentIsSkippable(name)) {
+        // The policy hides text up to the end of it in the input.
+        policy.openDroppedTagAgain(name, true, false);
+        hidingTextWhilePushedOut.set(i);
+      }
+    }
+    int forwarded = forwardedNames.size() - 1;
+    for (int i = tableEntry + 1; i <= top; ++i) {
+      if (ended.get(i)) {
+        policy.openDroppedTagAgain(
+            METADATA.canonNameForIndex(openElements.get(i)), false,
+            suppressing.get(i));
+      }
+      for (; forwarded >= 0 && forwardedDepths.get(forwarded) == i + 1;
+           --forwarded) {
+        String name = forwardedNames.get(forwarded);
+        policy.openDroppedTagAgain(name, false, false);
+        pushPassthrough(name, forwardedSerials.get(forwarded), i + 1, false);
+      }
+    }
+  }
+
+  /**
+   * Whether the table is out of the way already, and only parts of it that the
+   * policy dropped are left, one of which hides text.  Those stay open below.
+   */
+  private boolean hidesTextInPartsOfPushedOutTable(int topIndex) {
+    boolean hidesText = false;
+    for (int i = topIndex; i >= 0; --i) {
+      int elIndex = openElements.get(i);
+      if (!TABLE_CONTEXT.get(elIndex)) { return false; }
+      if (pushedOut.get(i)) { return hidesText; }
+      if (elIndex == TABLE_TAG || outputElements.get(i) != NO_OUTPUT_ELEMENT) {
+        return false;
+      }
+      hidesText |= contentIsSkippable(METADATA.canonNameForIndex(elIndex));
+    }
+    return false;
+  }
+
+  /**
    * Closes in the output, innermost first, the row, row group and table that
    * the top of the stack is in, and marks them pushed out, keeping them here.
    * Entries already pushed out, by earlier content beside the same table, are
@@ -4159,6 +4696,7 @@ public class TagBalancingHtmlStreamEventReceiver
     }
     FormPointerPolicy formPolicy = underlying instanceof FormPointerPolicy
         ? (FormPointerPolicy) underlying : null;
+    boolean staysOpenBelow = hidesTextInPartsOfPushedOutTable(topIndex);
     boolean policyPushedOutTableAroundRetiredForm = false;
     if (formPolicy != null && formPolicy.hasRetiredFormTextContext()) {
       // Unrecognized descendants are forwarded without a balancer stack
@@ -4178,12 +4716,18 @@ public class TagBalancingHtmlStreamEventReceiver
             && outputElements.get(i) == TEMPLATE_TAG
             && !outputElementsInForeignContent.get(i)
             && hasOutputlessTemplateBelow(i);
-        if (sentToUnderlying.get(i) && !leaveMappedTemplateOpen
+        if (sentToUnderlying.get(i)
+            && !staysOpenBelow
+            && !leaveMappedTemplateOpen
             && !policyPushedOutTableAroundRetiredForm) {
           closePassthroughsInside(i, true);
           underlying.closeTag(METADATA.canonNameForIndex(elIndex));
+          // Its end tag must not go below again, where it could end another.
+          if (outputTableUnavailable.get(i)) { sentToUnderlying.clear(i); }
         }
         pushedOut.set(i);
+        hidingTextWhilePushedOut.set(
+            i, staysOpenBelow && sentToUnderlying.get(i));
         pushedMappedTemplateOutputOpen.set(i, leaveMappedTemplateOpen);
       }
       if (elIndex == TABLE_TAG) { break; }
@@ -4249,10 +4793,14 @@ public class TagBalancingHtmlStreamEventReceiver
     while (top >= 0 && pushedOut.get(top)) {
       if (canHold(elIndex, openElements.get(top), top)) { break; }
       closePassthroughsInside(top, true);
-      if (isRetiredInputTable(top)
+      if (hidingTextWhilePushedOut.get(top)) {
+        underlying.closeTag(
+            METADATA.canonNameForIndex(openElements.get(top)));
+      } else if (isRetiredInputTable(top)
           || pushedMappedTemplateOutputOpen.get(top)) {
         underlying.closeTag("table");
       }
+      hidingTextWhilePushedOut.clear(top);
       detachOutputlessTableWithEmittedParts(top);
       forgetListOutputContextsFrom(top);
       openElements.remove(top);
@@ -4326,9 +4874,13 @@ public class TagBalancingHtmlStreamEventReceiver
           outputElementsStartForeignContent.get(start + i);
       runFormattingFromListItemStart[i] =
           resumedFormattingFromListItemStart.get(start + i);
-      if (isRetiredInputTable(start + i)) {
+      if (hidingTextWhilePushedOut.get(start + i)) {
+        underlying.closeTag(
+            METADATA.canonNameForIndex(openElements.get(start + i)));
+      } else if (isRetiredInputTable(start + i)) {
         underlying.closeTag("table");
       }
+      hidingTextWhilePushedOut.clear(start + i);
       runSerials[i] = inputElementSerials.get(start + i);
       forgetListOutputContextsFrom(start + i);
       run[i] = openElements.remove(start + i);
@@ -4704,11 +5256,18 @@ public class TagBalancingHtmlStreamEventReceiver
           int openElementIndex = openElements.get(i);
           if (openElementIndex == elIndex) {
             if (elIndex == SELECT_TAG
-                && outputlessImpliedSelects.get(i)
-                && hasOpenHtmlOutputSelectBelow(i)) {
+                && (outputlessImpliedSelects.get(i)
+                    && hasOpenHtmlOutputSelectBelow(i)
+                    || isImpliedInDroppedSelect(i))) {
               // This implied select established no scope in the output.  Its
-              // end tag reaches the physical select below, so close both
-              // logical entries together.
+              // end tag reaches the physical select below, or the one of the
+              // input, so close both logical entries together.
+              continue;
+            }
+            // The input has no such item.  But a dropped select that is still
+            // open keeps its end tag from the one around it.
+            if (isNeverSentImpliedListItem(i)
+                && !(htmlInputSelectIsOpen && isInDroppedSelect(i))) {
               continue;
             }
             index = i;
@@ -4716,6 +5275,7 @@ public class TagBalancingHtmlStreamEventReceiver
           }
           int openElementScope = SCOPES_BY_ELEMENT[openElementIndex];
           if (!isOutputlessSyntheticScopeBoundary(i)
+              && !(elIndex == SELECT_TAG && isListInDroppedSelect(i))
               && (openElementScope & blockingScopes) != 0) {
             break;
           }
@@ -4757,8 +5317,42 @@ public class TagBalancingHtmlStreamEventReceiver
       if (METADATA.resumable(elIndex)) { forgetQueuedFormatting(elIndex); }
       return;  // Don't close unopened tags.
     }
-
     closeStackFrom(index, elIndex);
+  }
+
+  /**
+   * Whether the select was implied for an option of a select of the input that
+   * the policy dropped.  That one would stay open if its end tag closed only
+   * the implied one, and hide the items and cells around it from their end
+   * tags.
+   */
+  private boolean isImpliedInDroppedSelect(int stackIndex) {
+    return outputElements.get(stackIndex) == NO_OUTPUT_ELEMENT
+        && isInDroppedSelect(stackIndex);
+  }
+
+  /** The end tag of a select closes a list in it, too. */
+  private boolean isListInDroppedSelect(int stackIndex) {
+    int element = openElements.get(stackIndex);
+    return (element == UL_TAG || element == OL_TAG || element == DIR_TAG)
+        && isInDroppedSelect(stackIndex);
+  }
+
+  private boolean isInDroppedSelect(int stackIndex) {
+    for (int i = stackIndex; --i >= 0;) {
+      int element = openElements.get(i);
+      if (element == SELECT_TAG) {
+        return outputElements.get(i) == NO_OUTPUT_ELEMENT
+            && !inputElementsInForeignContent.get(i);
+      }
+      // An item between them is implied, too, and never in the output.
+      if (element != OPTION_TAG && element != OPTGROUP_TAG
+          && element != UL_TAG && element != OL_TAG && element != DIR_TAG
+          && !(element == LI_TAG && !sentToUnderlying.get(i))) {
+        return false;
+      }
+    }
+    return false;
   }
 
   /** Whether an emitted HTML select is open below {@code upperBound}. */
@@ -4811,6 +5405,14 @@ public class TagBalancingHtmlStreamEventReceiver
 
   /** Records an element forwarded below with no entry in openElements. */
   private void pushPassthrough(String canonElementName, int serial) {
+    pushPassthrough(
+        canonElementName, serial, openElements.size(),
+        lastOutputElementUsedForeignContentRules()
+        || lastOutputElementIsForeignRoot());
+  }
+
+  private void pushPassthrough(
+      String canonElementName, int serial, int depth, boolean isForeign) {
     IntVector indices = passthroughIndicesByName.get(canonElementName);
     if (indices == null) {
       indices = new IntVector();
@@ -4824,13 +5426,12 @@ public class TagBalancingHtmlStreamEventReceiver
     if (hasSpecialTextMode(passthroughElement)) {
       ++passthroughSpecialTextModeDepth;
     }
-    passthroughDepths.add(openElements.size());
+    passthroughDepths.add(depth);
     passthroughSerials.add(serial);
     if (serial != 0) { passthroughIndexBySerial.put(serial, index); }
     if (isForeignContentRoot(canonElementName)) {
       passthroughForeignRoots.add(index);
-      if (lastOutputElementUsedForeignContentRules()
-          || lastOutputElementIsForeignRoot()) {
+      if (isForeign) {
         emittedForeignRoots.add(index);
         isEmittedForeignRoot.set(index);
       }
@@ -5265,6 +5866,8 @@ public class TagBalancingHtmlStreamEventReceiver
       clearedFormPointerTargets.set(
           stackIndex, descendantClearedFormPointerTargets[i]);
       pushedOut.set(stackIndex, descendantsArePushedOut[i]);
+      // The ends of those went below with the form.
+      hidingTextWhilePushedOut.clear(stackIndex);
       impliedInputTables.set(
           stackIndex, descendantsAreImpliedInputTables[i]);
       outputlessImpliedSelects.set(

@@ -49,8 +49,9 @@ public interface Handler<T> {
   };
 
   /**
-   * A handler that re-raises an error, wrapping it in a runtime exception if
-   * necessary.
+   * A handler that re-raises an error: a {@link RuntimeException} as it is,
+   * and anything else, even an {@link Error}, as the cause of an
+   * {@link AssertionError}.
    */
   public static final Handler<Throwable> PROPAGATE = new Handler<Throwable>() {
     public void handle(Throwable th) {

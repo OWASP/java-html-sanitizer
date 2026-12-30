@@ -82,8 +82,8 @@ final class EncodingTest {
         "&#x10000;"
     );
     assertDecodedHtml("\n", "&#xa");
-    assertDecodedHtml("&#x00ziggy", "&#x00ziggy");
-    assertDecodedHtml("&#xa00z;", "&#xa00z;");
+    assertDecodedHtml("ziggy", "&#x00ziggy");
+    assertDecodedHtml("\u0a00z;", "&#xa00z;");
     assertDecodedHtml("&#\n", "&#&#x000a;");
     assertDecodedHtml("&#x\n", "&#x&#x000a;");
     assertDecodedHtml("\n\n", "&#xa&#x000a;");
@@ -95,13 +95,13 @@ final class EncodingTest {
     assertDecodedHtml("\\", "\\");
     assertDecodedHtml("&", "&");
 
-    assertDecodedHtml("&#000a;", "&#000a;");
+    assertDecodedHtml("a;", "&#000a;");
     assertDecodedHtml("\n", "&#10;");
     assertDecodedHtml("\n", "&#010;");
     assertDecodedHtml("\n", "&#0010;");
     assertDecodedHtml("\t", "&#9;");
     assertDecodedHtml("\n", "&#10");
-    assertDecodedHtml("&#00ziggy", "&#00ziggy");
+    assertDecodedHtml("ziggy", "&#00ziggy");
     assertDecodedHtml("&#\n", "&#&#010;");
     assertDecodedHtml("\n", "&#0&#010;");
     assertDecodedHtml("\n", "&#01&#10;");

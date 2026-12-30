@@ -226,10 +226,54 @@ public final class PolicyFactory
    * {@code rel} values that the combined policy requires on {@code a}.  If
    * neither factory allows {@code a} itself, it gets those of the factories
    * that allow the element.
+   * <p>
+   * If both factories allow the same element, a {@code rel} value that one of
+   * them skips with {@link HtmlPolicyBuilder#skipRelsOnLinks} is not added
+   * there, even if the other requires it with
+   * {@link HtmlPolicyBuilder#requireRelsOnLinks}.
+   * <p>
+   * An attribute that one factory disallows globally is not kept from the HTML
+   * on any element, whichever factory allows the element.
+   * <p>
+   * The order matters if both factories allow an element, and one calls
+   * {@code allowWithoutAttributes} for it and the other
+   * {@code disallowWithoutAttributes}: the call in {@code f} wins.
+   * <p>
+   * It also matters if both have an element policy for an element.  The one of
+   * this factory runs first.  If both add an attribute of the same name, the
+   * output has the one from this factory, if its value is a constant of the
+   * program and the policy of {@code f} does not remove or change the attribute.
+   * See {@link ElementPolicy#apply} for other values.
+   * <p>
+   * A URL that an element policy takes from the HTML has to be allowed by each
+   * factory that lists protocols, if it allows the element, or the attribute on
+   * all elements.  One with {@link HtmlPolicyBuilder#allowOnlyRelativeUrls}
+   * allows only relative URLs.  For an absolute URL, at least one of these
+   * factories has to allow its protocol.  But if one factory disallows the
+   * attribute on all elements, only those count that allow the element.
+   * <p>
+   * A style that an element policy takes from the HTML has to be allowed by
+   * each factory that calls {@link HtmlPolicyBuilder#allowStyling()}, that
+   * allows {@code style} on all elements, or that allows it on the element
+   * without a {@code matching(...)} policy.  Each of them has to allow the
+   * property and, for a URL, to call
+   * {@link HtmlPolicyBuilder#allowUrlsInStyles}.  For an absolute URL, one of
+   * the factories that allow styling or {@code style} also has to call
+   * {@link HtmlPolicyBuilder#allowUrlProtocols}.  The rule above for URLs
+   * applies to URLs in styles too.
+   * <p>
+   * {@link HtmlPolicyBuilder#disallowTextIn} in one factory has no effect if
+   * the other allows the element and does not disallow its text too.  The
+   * exceptions are {@code colgroup}, {@code table}, {@code thead},
+   * {@code tbody}, {@code tfoot} and {@code tr}: there it stays in effect.
+   * <p>
+   * The pre- and postprocessors of both factories run, this factory's first.
+   * One that both have runs twice.
    */
   public PolicyFactory and(PolicyFactory f) {
     Map<String, ElementAndAttributePolicies> builder
         = new HashMap<>();
+    RewrittenAttributes.Joiner joiner = new RewrittenAttributes.Joiner();
     // Merge this and f into a map of element names to attribute policies.
     for (Map.Entry<String, ElementAndAttributePolicies> e
         : policies.entrySet()) {
@@ -237,7 +281,7 @@ public final class PolicyFactory
       ElementAndAttributePolicies p = e.getValue();
       ElementAndAttributePolicies q = f.policies.get(elName);
       if (q != null) {
-        p = p.and(q);
+        p = p.and(q, joiner);
       } else {
         // Mix in any globals that are not already taken into account in this.
         p = p.andGlobals(f.globalAttrPolicies);

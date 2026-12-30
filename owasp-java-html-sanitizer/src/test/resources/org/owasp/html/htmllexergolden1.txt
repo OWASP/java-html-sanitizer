@@ -233,7 +233,8 @@ TAGEND     [>]  :  1950-1951
 TEXT       [\n\n]  :  1951-1953
 TAGBEGIN   [<span]  :  1953-1958
 ATTRNAME   [title]  :  1959-1964
-ATTRVALUE  [malformed attribs']  :  1965-1983
+ATTRVALUE  [malformed]  :  1965-1974
+ATTRNAME   [attribs']  :  1975-1983
 ATTRNAME   [do]  :  1984-1986
 ATTRVALUE  [don't]  :  1987-1992
 ATTRNAME   [id]  :  1993-1995

@@ -58,8 +58,9 @@ public interface HtmlChangeListener<T> {
    *
    * @param elementName the tag's name as a policy is asked about it: lower
    *     case unless it is a namespaced or mixed-case SVG or MathML name,
-   *     however the input or a pre-processor spelled it.  A tag the renderer
-   *     drops is named as the policy emitted it.
+   *     however the input or a pre-processor spelled it.  If an
+   *     {@link ElementPolicy} renamed the element, this is the name from
+   *     before that, also for a tag the renderer drops.
    */
   public void discardedTag(@Nullable T context, String elementName);
 
@@ -80,6 +81,17 @@ public interface HtmlChangeListener<T> {
    * conditions as the renderer's dropped text: see {@link #discardedText}.
    * <p>
    * A repeated attribute name counts once per dropped copy.
+   * <p>
+   * An attribute that stays with a new value is not reported, whether a policy
+   * changed the value or an {@link ElementPolicy} replaced the attribute with
+   * its own of the same name.  One that the attribute policies rejected is
+   * reported, also if an {@code ElementPolicy} then adds one of the same name.
+   * If the sanitizer then drops the new value, the attribute is reported.  One
+   * that an {@code ElementPolicy} adds under a name that the HTML does not have
+   * is not reported when the sanitizer drops it, such as a URL that it copies
+   * from {@code data-src} to {@code src}.
+   *
+   * @param tagName the tag's name, as {@link #discardedTag} would report it.
    */
   public void discardedAttributes(
       @Nullable T context, String tagName, String... attributeNames);
@@ -123,6 +135,8 @@ public interface HtmlChangeListener<T> {
    * The default implementation does nothing.
    *
    * @param elementName the name under which the policy kept the element.
+   *     Unlike in the other methods, this is the new name if an
+   *     {@link ElementPolicy} renamed the element.
    * @param text the content that was dropped.
    */
   public default void discardedText(

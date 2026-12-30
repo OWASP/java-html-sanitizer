@@ -1,6 +1,255 @@
 # OWASP Java HTML Sanitizer Change Log
 
 Most recent at top.
+  * Next release
+    * Behavior change: URLs and CSS that your own `ElementPolicy` takes from the
+      attributes of an element are now checked. An element policy runs after the
+      attribute policies, so a `javascript:` URL that it copied from `title` to
+      `href` came out unchecked. What it writes to a URL attribute, `style` or
+      an SVG attribute that takes `url(...)` now has to be a URL or CSS that the
+      builder allows, if it comes from the HTML. A value comes from the HTML if
+      one of the attributes that your policy was given on that element has the
+      whole value, alone or inside a longer value. A URL also comes from the
+      HTML if its protocol and its host are both in those attributes. In a list
+      of URLs, each is checked. If one URL in a `srcset` comes from the HTML,
+      the sanitizer has to accept the whole list as it would in HTML, and commas
+      in its URLs become `%2c`. The sanitizer writes such a URL or style in the
+      same way as one in the HTML. For example, a space in a URL becomes `%20`,
+      and `(` becomes `%28`.
+      * `http:`, `https:`, `ws:`, `wss:`, `ftp:` and a URL that starts with `//`
+        count as the same protocol here. A URL without a host, as in
+        `x-app:open`, counts as one from the HTML if the HTML has its protocol,
+        also at the end of a longer word.
+      * For a `mailto:`, `tel:` or `sms:` URL, the address or number has to be
+        in the attributes too. For a `data:` URL of type `text/plain`, or of an
+        `image/`, `audio/`, `video/` or `font/` type, so does the media type.
+        For any other type, such as `text/html` or `application/font-woff`, and
+        for a URL that names none, `data:` is enough. That is also so for an SVG
+        image in any element but `img`.
+      * The sanitizer also recognizes a URL after one of these usual changes:
+        other letter case, spaces, control characters or characters outside of
+        ASCII left out, and percent-encoding added or decoded once, in UTF-8,
+        ISO-8859-1 or the default character set of Java. It recognizes many
+        combinations of them too, but not all.
+      * So if your policy decodes or cuts a URL, joins one from two attributes,
+        or changes it in more than one way, check the result yourself. The
+        sanitizer can miss it. It may not recognize a URL after other changes,
+        such as decoding Base64, decoding twice, converting a host to or from
+        `xn--`, normalizing Unicode (which `URI.toASCIIString()` also does), and
+        removing characters inside a URL, such as `..`. The same goes for CSS,
+        also in an SVG attribute such as `fill`, that your policy
+        percent-decodes, changes or adds something to, even a `;`, and also if
+        it changes only a URL in it. There is one exception: if
+        the `style` attribute that your policy was given has a `;` in a string
+        or a URL, the sanitizer checks the whole new style. Then CSS or a URL
+        that your policy added can be left out.
+      * All other values, such as one that you put text in front of, are your
+        own and are kept, except a `javascript:` or `vbscript:` URL in an
+        attribute that holds one URL, even if you allow that protocol.
+      * A URL of your own can be left out if its protocol and host are in the
+        HTML too, as described above, and the builder does not allow it. So
+        allow its protocol. For one that starts with `//`, allow both `http` and
+        `https`.
+      * Your `matching(...)` policies still do not see what an element policy
+        writes.
+      * The sanitizer can now call your element and attribute policies more than
+        once for an element, for example for a `button` inside another. So the
+        result of a policy must not depend on earlier calls.
+      * The `attributeName` that your `ElementPolicy` gives an SVG animation may
+        not name `style`, an attribute that takes a URL or `url(...)`, an event
+        handler, `rel`, `target` or `xlink:show`. The name `marker` is now
+        treated like `marker-start`, also in the HTML: a `url(...)` there, other
+        than a fragment such as `url(#a)`, needs `allowUrlsInStyles`.
+
+      If images or links now disappear, for example because your policy copies
+      `data-src` to `src`, call `allowUrlProtocols` for the protocols that you
+      want. With `and()`, a factory counts if it allows the element, or if it
+      allows the attribute on all elements. Each of those that lists protocols
+      has to allow them, also for URLs in styles, and one with
+      `allowOnlyRelativeUrls()` allows only relative URLs. For an absolute URL,
+      at least one of them has to allow its protocol, and for one that starts
+      with `//`, both `http` and `https`. If one factory disallows the attribute
+      on all elements, only those that allow the element count. If styles
+      disappear, allow the properties with `allowStyling` and URLs in them with
+      `allowUrlsInStyles`. `allowStyling(schema)` allows only what is in the
+      schema, so also call `allowStyling()` to keep what `CssSchema.DEFAULT`
+      has. But if your schema changes a property of `CssSchema.DEFAULT`, both
+      calls together throw an exception. Then call only `allowStyling(schema)`,
+      with a schema from `CssSchema.DEFAULT.withOverrides(...)`. Each of the two
+      also keeps `style` attributes from the HTML, on all elements. Without
+      either, the properties of `CssSchema.DEFAULT` are allowed here. Absolute
+      URLs also need `allowUrlProtocols`. SVG attributes such as `fill` need
+      `allowUrlsInStyles` too, for a URL that points outside the document. With
+      `and()`, other factories can limit these styles too: one that calls
+      `allowStyling`, as `Sanitizers.STYLES` does, one that allows `style` on
+      all elements, and one that allows `style` on the element without a
+      `matching(...)` policy. Each of them has to allow the property and, for a
+      URL, to call `allowUrlsInStyles`. For an absolute URL, one of the
+      factories that allow styling or `style` also has to call
+      `allowUrlProtocols`. If your policy changes a URL that a policy of
+      `allowUrlsInStyles` has rewritten, and copies it to another attribute, it
+      can be rewritten twice. Of the attributes of other kinds that an element
+      policy writes, the sanitizer checks only `attributeName`, and it still
+      changes `rel` on links. Do not put text from the HTML into `onclick` or
+      `srcdoc`, or into CSS that you put together.
+    * Behavior change: an attribute that your `ElementPolicy` adds now replaces
+      the one of the same name in the HTML. Before, the output had both, and
+      browsers use the first. So a policy that adds an empty `sandbox` to each
+      `iframe` had no effect on one that came with its own. Element policies
+      that run later, such as those of a factory that you combine it with, now
+      see only the new one. If one of those is a policy that ran before, and it
+      would change the new value, the element is dropped. It is kept if that
+      policy would also change its own result, as one that appends a class each
+      time does. If two element policies give one attribute different values, a
+      value that is not a constant of your program can lose, so do not combine
+      such policies. If you add a class to those in the HTML, change the value
+      that is there instead of adding a second `class`. If your policy changes
+      the value from the HTML and also adds one of its own, it has to remove the
+      one from the HTML.
+    * Behavior change: `and()` now keeps a
+      `disallowAttributes(...).globally()` on all elements. Before, the
+      attribute was still allowed on an element that both factories allow, if
+      the other one allowed it there. A
+      `disallowAttributes(...).onElements(...)` is still not kept, as the
+      20261227.1 entry says.
+    * Behavior change: attributes without quotes or without a value are now
+      read as browsers read them.
+      * A space ends a value without quotes. `<img src=/a.png alt>` was an
+        image at `/a.png%20alt`. `<p title=foo bar>` now has the title `foo`.
+      * An attribute without a value is empty. It used to get its name as the
+        value, so `<img alt>` came out as `<img alt="alt">`. Attributes that
+        are on whenever they are there, such as `checked`, `disabled` and
+        `controls`, still come out as `checked="checked"`. If a policy of
+        yours does not accept an empty value, it now drops others that have
+        none, such as `sandbox` and `download`. Accept an empty value too. An
+        `iframe` that loses its `sandbox` is not restricted.
+    * The output no longer closes elements of the page around it in these cases,
+      even if you put the output in a `<div>` or a table cell: a `dt`, `dd` or
+      `button` inside another through a `div`, a heading in a heading, a table
+      directly in a table, parts of a `ruby`, a link through an `svg` in a
+      heading, and elements in SVG or MathML that HTML inside them ends, also if
+      one `svg` is inside another. The sanitizer now closes the outer element
+      first, with all that is open in it, also through a cell or row that has no
+      table around it. If a `nobr` is inside another with a `span` between them,
+      the tags of the inner one are left out, with attributes such as a `class`.
+      Its text is still in the outer one. For example,
+      `<ruby>x<rp>(<rt>y<rp>)</ruby>` no longer comes out with one part inside
+      the other, and neither do items of an `ol` or `dl` after an element that
+      the policy drops. Before, a `col`, `colgroup` or `caption` in a `template`
+      could end a table cell of the page, also with `Sanitizers.TABLES`. A start
+      tag such as `<tr>` or `<html>` that browsers ignore inside an SVG or
+      MathML element of the same name is now left out there. So is a `<frame>`,
+      `<bgsound>` or `<form>`. Before, the end tag of such an element could end
+      an element of the page. The README now says where to put the output.
+    * Links, formatting and paragraphs end in other places. A link or other
+      formatting that is still open at the end of a `dt`, `dd` or `button` now
+      ends there, as in an `li`. The link does not go on in the next one, except
+      as an `a` without its `href` if your policy allows that, and formatting
+      such as `b` goes on without its attributes. Bold left open in a cell can
+      go on after a table that the policy drops, also if text stands right in
+      that table. If the policy drops a `dl` in a `dt` or `dd`, but not its
+      items, the formatting around that `dl` ends at its first item. In SVG and
+      MathML, in a `dialog` or `search` inside an element such as a `span`, and
+      in a heading with only elements such as a `span` or `b` between it and the
+      `p`, a block such as a `div` now usually ends the `p` around it, with the
+      links and formatting in that. If your policy allows `html` but not `body`,
+      text after a paragraph that a `<div>` now ends can be left out, like other
+      text right in the page. Allow `body` too.
+    * Lists and tables change too. The sanitizer leaves out a table part that
+      would come out with no table around it, if the policy allows tables. That
+      can be one from inside a dropped `noscript` or `template`, or one after
+      the end of its table. If the policy drops a `table` because it has no
+      attributes, or your own `ElementPolicy` drops it, its rows and cells are
+      left out too. So is a table part from inside a dropped `noscript` or
+      `template` that would come out directly in a cell, and a list item that
+      would come out after the end of its list, if the policy allows `ul` and
+      `li`. Their text stays, unless it was hidden before, as in a dropped
+      `noscript` or `iframe`, or you disallow text in the list or table. A list
+      item in a table but in no cell of it now comes out beside the table. Items
+      of a `dir`, or of an `ol` that the policy does not allow, now get a `ul`
+      if the policy allows `ul` and `li`. Text is no longer lost after a table
+      in a cell, for example if that table has a `select` in a cell that the
+      policy drops, or in the second cell of a row that comes out without its
+      table. If the policy allows tables but no `caption`, text after a table
+      inside a caption in a dropped `noscript` can be left out, now also if a
+      `select` comes before that table.
+    * In broken HTML, or if your policy allows `tr` or `td` but no `table`, or
+      `dt` or `dd` but no `dl`, some text that `disallowTextIn` or a dropped
+      `object` hid before can now come out, and some other text can be left out.
+      Examples are a cell with no table around it, an `option` with no `select`
+      around it, and a `dt`, `dd`, heading or `button` inside another.
+    * A `select` that the policy drops now ends with its end tag if only options
+      are in it, or a list whose items have end tags. Before, the next list item
+      came out inside the one with the `select`, and a cell could fall out of
+      its table. The text of a dropped `script`, `style`, `title` or `iframe`
+      after it is now left out, as it is elsewhere. Many such selects no longer
+      use up the nesting limit. A `</li>` now also ends a `select` that the
+      policy keeps, if the `select` holds only text, an open `optgroup`, or
+      something after its options.
+    * If an element policy adds or changes URLs or styles, the new checks take
+      time. Attributes made to be slow can take about two seconds for a million
+      characters, or more if the policy writes many URLs to one element. The
+      time grows in proportion to the length. Ordinary pages take a small part
+      of that. To set a bound, limit the length of the HTML that you accept.
+    * The output no longer grows out of proportion when a custom element
+      policy renames a table part to `table`. It could be 600 times as long
+      as the input.
+    * Combining hundreds of factories with `and()` is fast again if they
+      share a check, after recent releases made it slow. A tag with thousands
+      of attributes no longer takes long to report to an
+      `HtmlChangeListener`.
+    * A preprocessor may now pass on a fixed-size list, such as one from
+      `Arrays.asList`, for the attributes, and so may code that sends tags
+      directly to the result of `PolicyFactory.apply`. The sanitizer threw an
+      exception for some input.
+    * A preprocessor, and a `Policy` of your own that you pass to
+      `HtmlSanitizer.sanitize`, get the new values of attributes without quotes
+      or without a value too. `</br>` now reaches them as a start tag of `br`,
+      not as an end tag.
+    * An `HtmlChangeListener` can get different reports. For example, it now
+      hears of an attribute if your `ElementPolicy` replaces it with a value
+      that the sanitizer then drops, of attributes that come after a value
+      without quotes, of an `a` for each `dt` or `dd` after one that left a link
+      open, and of table parts that are now left out.
+    * SVG links with `xlink:show="new"` now get `noopener` and `noreferrer`
+      like links with a `target`, and SVG animations can no longer change
+      `xlink:show`. The `environmentmap` attribute of `model`, which Safari
+      loads, is now checked as a URL.
+    * `CssSchema.intersection` no longer widens a vendor-prefixed property,
+      such as `-webkit-mask-image`, that one schema restricts and the other
+      only has without the prefix. If one schema has the property with
+      the prefix and the other only without it, it now stays allowed with the
+      prefix. A quoted string is no longer turned into a URL if one of the two
+      schemas allows no quoted string there. `and()` does the same.
+    * `allowElements(x)` followed by `disallowElements(x)` no longer cancels
+      a `disallowTextIn(x)` of a factory that it is combined with.
+      `disallowElements(x)` followed by `allowElements(x)` never did.
+    * More valid HTML and CSS is kept:
+      * One font or background that a style may not use no longer loses the
+        others in the list. A stray comma in a list, as in
+        `font-family: Arial,`, is now removed, so browsers apply a style that
+        they ignored before. In the `font` shorthand, a first font that is
+        dropped still leaves its comma, and browsers ignore the style.
+      * `srcset` accepts `a.png, b.png 2x`, and URLs with commas in them, as
+        in `w_300,h_200/a.png, b.png 2x`. The commas in those come out as
+        `%2c`, as before. A `data:` URL, if the policy allows it, now keeps
+        its commas. With `%2c` for them it did not work.
+      * The `usemap` of an image keeps the name of the map, if it starts with
+        `#`. Spaces at its start and end are still left out.
+      * `&#8217t` is read as an apostrophe and a `t`. A number that is too
+        large is read as an unknown character, not as an unrelated one.
+        A name without its semicolon is read only if browsers read it. So
+        `&Notebooks`, `&Copy 2020` and `&NBSP` stay as they are, while
+        `&copy 2020` is still a copyright sign.
+      * `</br>` is read as a line break.
+      * `matching(false, "a", "a")` no longer throws on Java 10 and later.
+    * A CSS value with a semicolon inside a function is now dropped as a
+      whole.
+    * The eBay example allowed other hosts, such as `//other.example/`, where
+      it meant only local URLs. If you copied it, copy the new `ONSITE_URL`.
+    * Corrected Javadoc, among other things on `allowUrlsInStyles`, whose
+      second call replaces the first, on what `and()` does with settings that
+      differ, and on the constants of `CssSchema`.
   * Release 20261228.1
     * Behavior change: if you use the same check or cleanup both before and
       after a rewrite, for example in two factories joined with `and`, it may

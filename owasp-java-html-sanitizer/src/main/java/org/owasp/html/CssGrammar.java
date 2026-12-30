@@ -97,7 +97,7 @@ final class CssGrammar {
       }
       it.advance();
 
-      if (skipIfNestedTooDeeply(it)) {
+      if (skipIfUnusable(it)) {
         continue;
       }
 
@@ -109,25 +109,21 @@ final class CssGrammar {
 
   /**
    * If the value at the iterator's position nests functions deeper than
-   * {@link #MAX_FUNCTION_DEPTH}, moves the iterator past the end of the
-   * declaration and returns true, so the handler never hears of it.
-   * Otherwise leaves the iterator where it was and returns false.
+   * {@link #MAX_FUNCTION_DEPTH}, or has a semicolon inside a function, moves
+   * the iterator past the end of the declaration and returns true, so the
+   * handler never hears of it.  Otherwise leaves the iterator where it was and
+   * returns false.
    *
-   * <p>The declaration ends where {@link #parsePropertyValue} would stop:
-   * at the first semicolon that is inside no function, or at the end of the
-   * input.  A semicolon inside a function ends only that function's
-   * arguments, and one inside a bare bracket ends the declaration.
+   * <p>The value parse reads nothing of a function after a semicolon, so it
+   * could emit a bracket open and not its end, and a browser would then take
+   * the declarations that follow as part of the value.  That can lose valid
+   * CSS: {@code if()} separates its branches with semicolons.
+   *
+   * <p>The declaration ends at the first semicolon that is inside no function,
+   * where {@link #parsePropertyValue} would stop, or at the end of the input.
    * Stopping exactly there matters: stopping later and seeking back would
    * read the same tokens again for the next declaration, and again for the
-   * one after, which is quadratic.  Within a function, the value parse
-   * reads nothing after a semicolon, while this scan still counts the
-   * functions there, so a declaration can be dropped for nesting the parse
-   * would never have reached.  That can lose valid CSS: {@code if()}
-   * separates its branches with semicolons, and a declaration such as
-   * {@code margin: 1px if(media(print): 2px; else: calc(...))} is dropped
-   * whole, {@code 1px} and all, once its later branch nests deep enough to
-   * pass the limit.  The loss is conservative, dropping what could have
-   * been kept, and only a value nested that deeply is affected.
+   * one after, which is quadratic.
    *
    * <p>The lexer pairs every bracket, closing what the input left open and
    * dropping what it never opened, so a close bracket here always closes
@@ -145,12 +141,13 @@ final class CssGrammar {
    * is counted here, so the recursion that follows goes no more than
    * {@code MAX_FUNCTION_DEPTH} frames deep, however long the input.
    */
-  private static boolean skipIfNestedTooDeeply(CssTokens.TokenIterator it) {
+  private static boolean skipIfUnusable(CssTokens.TokenIterator it) {
     int start = it.tokenIndex();
     boolean[] functionAt = new boolean[16];
     int depth = 0;
     int functionDepth = 0;
     boolean tooDeep = false;
+    boolean hasSemicolonInFunction = false;
     declaration:
     while (it.hasNext()) {
       CssTokens.TokenType type = it.type();
@@ -158,6 +155,7 @@ final class CssGrammar {
       switch (type) {
         case SEMICOLON:
           if (functionDepth == 0) { break declaration; }
+          hasSemicolonInFunction = true;
           break;
         case FUNCTION:
         case LEFT_CURLY:
@@ -184,8 +182,9 @@ final class CssGrammar {
           break;
       }
     }
-    if (!tooDeep) { it.seek(start); }
-    return tooDeep;
+    if (tooDeep || hasSemicolonInFunction) { return true; }
+    it.seek(start);
+    return false;
   }
 
   private static void parsePropertyValue(
