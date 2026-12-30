@@ -32,13 +32,19 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HtmlChangeReporterTest {
 
@@ -167,6 +173,299 @@ class HtmlChangeReporterTest {
 
     assertEquals("<a href=\"x\" rel=\"nofollow\">t</a>", result.html);
     assertEquals(log.toString(), result.log);
+  }
+
+  /**
+   * An element policy that replaces the title with one attribute for each of
+   * its characters and prefixes, so that a short input makes a tag with many
+   * attributes.
+   */
+  private static PolicyFactory splittingTitle(String... prefixes) {
+    return new HtmlPolicyBuilder()
+        .allowElements(
+            (elementName, attrs) -> {
+              String title = "";
+              for (Iterator<String> it = attrs.iterator(); it.hasNext();) {
+                String name = it.next();
+                String value = it.next();
+                if ("title".equals(name)) { title = value; }
+              }
+              attrs.clear();
+              for (int i = 0; i < title.length(); ++i) {
+                for (String prefix : prefixes) {
+                  attrs.add(prefix + i);
+                  attrs.add(title.substring(i, i + 1));
+                }
+              }
+              return elementName;
+            },
+            "p")
+        .allowAttributes("title").onElements("p")
+        .toFactory();
+  }
+
+  private static String repeat(String s, int n) {
+    StringBuilder sb = new StringBuilder(s.length() * n);
+    for (int i = 0; i < n; ++i) { sb.append(s); }
+    return sb.toString();
+  }
+
+  /**
+   * The reporter read each name of the tag that came out by its index in a
+   * linked list: 32,000 attributes took over a second with a listener, and
+   * three milliseconds without one.
+   */
+  @Test
+  void testManyAttributesFromAnElementPolicyAreReportedInLinearTime() {
+    final int n = 200000;
+    final String html = "<p title=" + repeat("x", n) + ">t</p>";
+    Result result = assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> sanitize(splittingTitle("data-"), html));
+
+    assertTrue(result.html.startsWith("<p data-0=\"x\" data-1=\"x\""));
+    assertTrue(result.html.endsWith(" data-" + (n - 1) + "=\"x\">t</p>"));
+    assertEquals("<p title> ", result.log);
+  }
+
+  /**
+   * For each attribute that came out, and again for each that the renderer
+   * left off, the reporter scanned all the pairs of the input tag.
+   */
+  @Test
+  void testManyAttributesInAndOutAreReportedInLinearTime() {
+    final int n = 60000;
+    StringBuilder in = new StringBuilder("<p title=\"")
+        .append(repeat("x", n)).append('"');
+    StringBuilder log = new StringBuilder("<p title");
+    for (int i = 0; i < n; ++i) {
+      in.append(" j").append(i).append("=v");
+      log.append(" j").append(i);
+    }
+    for (int i = 0; i < n; ++i) { log.append(" data@").append(i); }
+    final String html = in.append(">t</p>").toString();
+    Result result = assertTimeoutPreemptively(
+        Duration.ofSeconds(20),
+        () -> sanitize(splittingTitle("data-", "data@"), html));
+
+    assertTrue(result.html.startsWith("<p data-0=\"x\" data-1=\"x\""));
+    assertEquals(log.append("> ").toString(), result.log);
+  }
+
+  /** The same where one name repeats and the policy keeps every copy. */
+  @Test
+  void testManyKeptCopiesOfOneNameAreReportedInLinearTime() {
+    final int n = 200000;
+    final StringBuilder out = new StringBuilder();
+    final List<String> dropped = new ArrayList<>();
+    HtmlChangeReporter<Object> hcr = new HtmlChangeReporter<>(
+        HtmlStreamRenderer.create(out, Handler.DO_NOTHING),
+        new HtmlChangeListener<Object>() {
+          public void discardedTag(Object context, String elementName) {
+            throw new AssertionError(elementName);
+          }
+
+          public void discardedAttributes(
+              Object context, String tagName, String... attributeNames) {
+            dropped.addAll(Arrays.asList(attributeNames));
+          }
+        },
+        null);
+    hcr.setPolicy(new ScriptedPolicy(hcr.getWrappedRenderer()) {
+      @Override
+      public void openTag(String elementName, List<String> attrs) {
+        out().openTag(elementName, attrs);
+      }
+    });
+    final List<String> attrs = new LinkedList<>();
+    for (int i = 0; i < n; ++i) {
+      attrs.addAll(Arrays.asList("id", "v", "x@y", "v"));
+    }
+    HtmlSanitizer.Policy policy = hcr.getWrappedPolicy();
+    policy.openDocument();
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(20), () -> policy.openTag("b", attrs));
+    policy.closeDocument();
+
+    assertEquals("<b" + repeat(" id=\"v\"", n) + ">", out.toString());
+    assertEquals(Collections.nCopies(n, "x@y"), dropped);
+  }
+
+  /** Leaves what to do with a start tag to the test. */
+  private abstract static class ScriptedPolicy
+      implements HtmlSanitizer.Policy,
+                 HtmlChangeReporter.DiscardedAttributeSource {
+    private final HtmlStreamEventReceiver out;
+    HtmlChangeReporter.DiscardedAttributeListener rejections;
+
+    ScriptedPolicy(HtmlStreamEventReceiver out) { this.out = out; }
+
+    final HtmlStreamEventReceiver out() { return out; }
+
+    public void openDocument() { out.openDocument(); }
+
+    public void closeDocument() { out.closeDocument(); }
+
+    public void closeTag(String elementName) { out.closeTag(elementName); }
+
+    public void text(String textChunk) { out.text(textChunk); }
+
+    public void reportDiscardedAttributesTo(
+        HtmlChangeReporter.DiscardedAttributeListener listener) {
+      this.rejections = listener;
+    }
+  }
+
+  /**
+   * The rules for what the reporter says about a tag's attributes, written
+   * without any index: every step looks through the input pairs from the
+   * first.
+   */
+  private static final class ReferenceModel {
+    final List<String> pairs;
+    final boolean[] rejected;
+    final boolean[] emitted;
+    /** Added by the policy, then left off by the renderer. */
+    final List<String> added = new ArrayList<>();
+    boolean open;
+    boolean refused;
+
+    ReferenceModel(List<String> pairs) {
+      this.pairs = new ArrayList<>(pairs);
+      this.rejected = new boolean[pairs.size() / 2];
+      this.emitted = new boolean[pairs.size() / 2];
+    }
+
+    void reject(String name, String value) {
+      for (int i = 0; i < rejected.length; ++i) {
+        if (!rejected[i] && !emitted[i] && name.equals(pairs.get(i * 2))
+            && value.equals(pairs.get(i * 2 + 1))) {
+          rejected[i] = true;
+          return;
+        }
+      }
+    }
+
+    void openTag(String elementName, List<String> attrs) {
+      open = true;
+      for (int a = 0; a < attrs.size(); a += 2) { emit(attrs.get(a)); }
+      if (elementName.indexOf('@') >= 0) {  // Not a name HTML allows.
+        open = false;
+        refused = true;
+        return;
+      }
+      for (int a = 0; a < attrs.size(); a += 2) {
+        String name = attrs.get(a).toLowerCase(Locale.ROOT);
+        if (name.indexOf('@') >= 0) { leaveOff(name, attrs.get(a + 1)); }
+      }
+    }
+
+    private void emit(String name) {
+      for (int i = 0; i < emitted.length; ++i) {
+        if (!rejected[i] && !emitted[i] && name.equals(pairs.get(i * 2))) {
+          emitted[i] = true;
+          return;
+        }
+      }
+    }
+
+    private void leaveOff(String name, String value) {
+      for (int i = 0; i < emitted.length; ++i) {
+        if (emitted[i] && name.equals(pairs.get(i * 2))) {
+          emitted[i] = false;
+          return;
+        }
+      }
+      added.add(name);
+      added.add(value);
+    }
+
+    /** What {@link #verboseListener} logs. */
+    String log(String elementName) {
+      StringBuilder sb = new StringBuilder();
+      if (!open) { sb.append('<').append(elementName).append("> "); }
+      if (open || refused) {
+        List<String> dropped = new ArrayList<>();
+        for (int i = 0; i < emitted.length; ++i) {
+          if (!emitted[i]) { dropped.addAll(pairs.subList(i * 2, i * 2 + 2)); }
+        }
+        dropped.addAll(added);
+        if (!dropped.isEmpty()) {
+          sb.append('<').append(elementName);
+          for (int i = 0; i < dropped.size(); i += 2) {
+            sb.append(' ').append(dropped.get(i));
+          }
+          sb.append("> ");
+          for (int i = 0; i < dropped.size(); i += 2) {
+            sb.append(elementName).append('.').append(dropped.get(i))
+                .append("=\"").append(dropped.get(i + 1)).append("\" ");
+          }
+        }
+      }
+      return sb.toString();
+    }
+  }
+
+  /**
+   * Compares the listener calls with {@link ReferenceModel} for policies that
+   * reject, rewrite, repeat, add and drop attributes at random, open several
+   * tags or none, and do so in any order, on tags under and over the size at
+   * which the indexes take over.
+   */
+  @Test
+  void testRandomAttributeReportsMatchTheReferenceModel() {
+    long seed = Long.getLong("junit.seed", System.currentTimeMillis());
+    final Random rnd = new Random(seed);
+    final String[] names = { "id", "title", "x@y", "X@y", "p@q" };
+    final String[] values = { "1", "2", "3" };
+    final Context context = new Context();
+    final StringBuilder got = new StringBuilder();
+    HtmlChangeReporter<Context> hcr = new HtmlChangeReporter<>(
+        HtmlStreamRenderer.create(new StringBuilder(), Handler.DO_NOTHING),
+        verboseListener(context, got), context);
+    final ReferenceModel[] model = new ReferenceModel[1];
+    hcr.setPolicy(new ScriptedPolicy(hcr.getWrappedRenderer()) {
+      @Override
+      public void openTag(String elementName, List<String> attrs) {
+        for (int step = rnd.nextInt(attrs.size() / 2 + 3); step >= 0; --step) {
+          if (rnd.nextInt(8) != 0) {
+            String name = names[rnd.nextInt(names.length)];
+            String value = values[rnd.nextInt(values.length)];
+            model[0].reject(name, value);
+            rejections.discardedAttribute(name, value);
+          } else {
+            List<String> kept = randomPairs(
+                rnd, rnd.nextInt(attrs.size() / 2 + 2), names, values);
+            String kind = rnd.nextInt(8) == 0 ? "a@b" : "b";
+            model[0].openTag(kind, kept);
+            out().openTag(kind, kept);
+          }
+        }
+      }
+    });
+    HtmlSanitizer.Policy policy = hcr.getWrappedPolicy();
+    policy.openDocument();
+    for (int run = 0; run < 20000; ++run) {
+      List<String> attrs = randomPairs(rnd, rnd.nextInt(45), names, values);
+      model[0] = new ReferenceModel(attrs);
+      got.setLength(0);
+      policy.openTag("p", attrs);
+      assertEquals(
+          model[0].log("p"), got.toString(),
+          "run " + run + " seed " + seed + " " + attrs);
+    }
+    policy.closeDocument();
+  }
+
+  private static List<String> randomPairs(
+      Random rnd, int n, String[] names, String[] values) {
+    // Few names on some tags, so that one group holds many pairs.
+    int nNames = 1 + rnd.nextInt(names.length);
+    List<String> pairs = new LinkedList<>();
+    for (int i = 0; i < n; ++i) {
+      pairs.add(names[names.length - 1 - rnd.nextInt(nNames)]);
+      pairs.add(values[rnd.nextInt(values.length)]);
+    }
+    return pairs;
   }
 
   /**
@@ -1099,5 +1398,32 @@ class HtmlChangeReporterTest {
         log.append(elementName).append('{').append(text).append("} ");
       }
     };
+  }
+
+  /** The renderer writes the name in lower case. */
+  @Test
+  void testAnAttributeAddedInUpperCaseIsNotReportedAsDiscarded() {
+    PolicyFactory f = new HtmlPolicyBuilder()
+        .allowElements((name, attrs) -> {
+          attrs.add("CLASS");
+          attrs.add("entry");
+          return name;
+        }, "p")
+        .allowAttributes("class").globally().toFactory();
+    List<String> discarded = new ArrayList<>();
+    HtmlChangeListener<List<String>> listener =
+        new HtmlChangeListener<List<String>>() {
+          public void discardedTag(List<String> ctx, String elementName) {
+            ctx.add(elementName);
+          }
+          public void discardedAttributes(
+              List<String> ctx, String tagName, String... attributeNames) {
+            ctx.addAll(Arrays.asList(attributeNames));
+          }
+        };
+    assertEquals(
+        "<p class=\"entry\">x</p>",
+        f.sanitize("<p class=entry>x</p>", listener, discarded));
+    assertEquals(Collections.emptyList(), discarded);
   }
 }

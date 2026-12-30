@@ -923,4 +923,70 @@ class StylingPolicyTest {
         });
     return stylingPolicy.sanitizeCssProperties(css);
   }
+
+  /** Browsers drop a declaration that has a comma with nothing beside it. */
+  @Test
+  void testCommaGoesWithADroppedValue() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("p")
+        .allowStyling()
+        .allowUrlProtocols("https")
+        .allowUrlsInStyles((e, n, url) -> url.contains("good") ? url : null)
+        .toFactory();
+    String[][] cases = {
+        {"font-family:var(--x), Arial, serif", "font-family:'Arial' , serif"},
+        {"font-family:Arial, 'A (B)'", "font-family:'Arial'"},
+        {"font-family:Arial, var(--x), serif", "font-family:'Arial' , serif"},
+        {"font-family:Foo Bar, var(--x), Baz", "font-family:'Foo Bar' , 'Baz'"},
+        {"font-family:Arial, var(--x) !important",
+         "font-family:'Arial' !important"},
+        {"font-family:,,", null},
+        {"background-image:url(https://bad.example/), url(https://good.example/)",
+         "background-image:url('https://good.example/')"},
+        {"background-image:url(https://good.example/), url(https://bad.example/)",
+         "background-image:url('https://good.example/')"},
+        {"background-image:linear-gradient(var(--x), red, blue, var(--y))",
+         "background-image:linear-gradient( red , blue )"},
+        {"color:rgb(1, 2, 3);font-family:Arial, serif",
+         "color:rgb( 1 , 2 , 3 );font-family:'Arial' , serif"},
+    };
+    for (String[] c : cases) {
+      String html = "<p style=\"" + c[0] + "\">x</p>";
+      String style = c[1] == null
+          ? "" : " style=\"" + c[1].replace("'", "&#39;") + "\"";
+      assertEquals("<p" + style + ">x</p>", p.sanitize(html), c[0]);
+    }
+  }
+
+  @Test
+  void testSemicolonInFunctionDropsTheDeclaration() {
+    PolicyFactory p = new HtmlPolicyBuilder()
+        .allowElements("p").allowStyling().toFactory();
+    for (String width : new String[] {
+             "calc((1px;2px))", "calc(1px;2px)", "calc(1px + (2px;", "x(;)",
+         }) {
+      assertEquals(
+          width.endsWith(";") ? "<p>x</p>" : "<p style=\"color:red\">x</p>",
+          p.sanitize("<p style=\"width:" + width + ";color:red\">x</p>"),
+          width);
+    }
+  }
+
+  /** The browser would show another color without the comma. */
+  @Test
+  void testColorThatLosesAnArgumentStaysInvalid() {
+    String[][] cases = {
+        { "color: rgba(0, 0, 0, var(--x))", "color:rgba( 0 , 0 , 0 , )" },
+        { "color: rgba(20, var(--g), 30, 1)", "color:rgba( 20 , , 30 , 1 )" },
+        { "color: hsla(0, 0%, 100%, calc(1/2))",
+          "color:hsla( 0 , 0% , 100% , )" },
+    };
+    for (String[] c : cases) {
+      assertEquals(
+          "<p style=\"" + c[1] + "\">x</p>",
+          Sanitizers.BLOCKS.and(Sanitizers.STYLES)
+              .sanitize("<p style=\"" + c[0] + "\">x</p>"),
+          c[0]);
+    }
+  }
 }
