@@ -100,10 +100,11 @@ import org.owasp.html.Joinable.JoinHelper;
  * to or from {@code xn--}, normalizing Unicode (which
  * {@code URI.toASCIIString()} also does), removing characters inside a URL,
  * such as {@code ..}, and percent-decoding CSS, changing it or adding something
- * to it, even a {@code ;}, also if only a URL in it changes.  In an attribute
- * with URLs, the sanitizer can still recognize a URL after such a change if its
- * protocol and host are in the HTML.  Do not expect that for a URL in a style
- * that the policy added something to.  There is one exception: if the
+ * to it, even a {@code ;}, also if only a URL in it changes.  The value of an
+ * SVG attribute that takes {@code url(...)}, such as {@code fill}, counts as CSS
+ * here.  In an attribute with URLs, the sanitizer can still recognize a URL
+ * after such a change if its protocol and host are in the HTML.  Do not expect
+ * that for a URL in a style that the policy added something to.  There is one exception: if the
  * {@code style} attribute that the policy was given has a {@code ;} in a string
  * or a URL, the sanitizer checks the whole new style.  A {@code matching(...)}
  * policy does not see what an element policy writes.

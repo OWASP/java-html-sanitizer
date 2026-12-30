@@ -36,9 +36,10 @@ Most recent at top.
         sanitizer can miss it. It may not recognize a URL after other changes,
         such as decoding Base64, decoding twice, converting a host to or from
         `xn--`, normalizing Unicode (which `URI.toASCIIString()` also does), and
-        removing characters inside a URL, such as `..`. The same goes for CSS
-        that your policy percent-decodes, changes or adds something to, even a
-        `;`, and also if it changes only a URL in it. There is one exception: if
+        removing characters inside a URL, such as `..`. The same goes for CSS,
+        also in an SVG attribute such as `fill`, that your policy
+        percent-decodes, changes or adds something to, even a `;`, and also if
+        it changes only a URL in it. There is one exception: if
         the `style` attribute that your policy was given has a `;` in a string
         or a URL, the sanitizer checks the whole new style. Then CSS or a URL
         that your policy added can be left out.

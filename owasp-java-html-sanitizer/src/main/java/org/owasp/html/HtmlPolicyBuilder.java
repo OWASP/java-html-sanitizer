@@ -786,7 +786,8 @@ public class HtmlPolicyBuilder {
    * from {@link #allowUrlProtocols(String...)}, in that order.  Calling this
    * again replaces the policy given before; to require two, pass them
    * {@linkplain AttributePolicy.Util#join joined}.  The policy sees each URL
-   * without the whitespace around it.  It runs before the guard has vetted the protocol, so it can be handed a {@code javascript:} URL the
+   * without the whitespace around it.  It runs before the guard has vetted the
+   * protocol, so it can be handed a {@code javascript:} URL the
    * builder never allowed.  That is harmless for a policy that only accepts or
    * rejects, since the guard still rejects the URL afterwards, but a policy
    * that rewrites URLs must vet the protocol itself, as
